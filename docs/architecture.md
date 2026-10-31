@@ -1,17 +1,20 @@
-# Architecture (Phase 1)
+# Architecture (Phase 3)
 
 ## Module layout
 
 ```
 src-tauri/src/
   lib.rs              app setup: state, page-load hook, close/quit handling
-  domain/             SessionId, SessionStatus, SessionInfo (plain data, serde)
+  domain/             Project, Feature, Workspace, Agent, Tree, AppSettings; SessionInfo/Status
+  storage/            SQLite: migrations (user_version) + repository functions; config only
   agents/
-    session_manager.rs  owns all running sessions; create/attach/input/resize/stop/close
-    providers/          Provider trait + registry; custom.rs (only provider in Phase 1)
+    configuration.rs    agent create/update/start(new|resume)/remove; settings
+    hierarchy.rs        project/feature/workspace operations; reconciliation
+    session_manager.rs  owns the Store and all running sessions; attach/input/resize/stop/close
+    providers/          Provider trait + registry; custom.rs, claude.rs, codex.rs
   terminal/
     scrollback.rs       byte ring buffer with absolute offsets
-    pty.rs              spawn a PTY + child, reader/writer/waiter/flusher threads
+    session.rs          spawn a PTY + child, reader/writer/waiter/flusher threads
     frame.rs            binary output frame encoding
     startup.rs          answers ConPTY's startup cursor query (Windows)
   platform/
@@ -20,10 +23,14 @@ src-tauri/src/
   commands/           thin #[tauri::command] layer; maps module errors to messages
 src/
   services/           typed wrappers over Tauri commands + frame decoding
-  state/              Svelte 5 rune store: session list, active session
+  state/              Svelte 5 rune stores: saved tree, sessions, settings, UI (selection, dialogs)
   terminal/           TerminalView.svelte (one xterm.js instance) + attach logic
-  features/sessions/  session list, new-session form
-  components/         generic UI (quit dialog, error text)
+  features/projects/  sidebar tree, project/feature/rename/delete dialogs, tree building
+  features/workspaces/ workspace dialog
+  features/agents/    agent panel (Resume / New session / Stop), agent dialog, start options
+  features/settings/  settings dialog (provider paths, terminal font)
+  features/sessions/  argument parsing and status formatting
+  components/         generic UI (form dialog, context menu, quit dialog)
 ```
 
 ## PTY output flow (Rust → xterm.js)
@@ -80,3 +87,60 @@ assigned right after spawn), and its output state.
 
 Found in testing: a session inherits the app's "ignore Ctrl+C" flag, so it is cleared before the
 first spawn (decisions D13).
+
+
+## Agent configuration and provider launches (Phase 2)
+
+`SessionManager` owns two separate stores: serializable configuration (agents, workspaces, provider
+settings) and transient terminal entries. `configuration.rs` implements the agent operations under
+one configuration mutex, so concurrent starts cannot create two PTYs for an agent. Workspace paths
+are canonicalized and reused; many agents may reference the same workspace. Windows verbatim path
+prefixes are converted back to ordinary paths before use as a CLI cwd.
+
+Create makes a stopped record without resolving the CLI. Start resolves the CLI using the current
+provider override and creates a new terminal with `agent_id`; failure leaves configuration and any
+old terminal intact. After success, it records the provider ID and removes the old exited terminal.
+Stop retains configuration/history. Remove requires the agent to have stopped and deletes only
+its record and terminal; directories and workspace records survive. Agent records have no PID,
+terminal size, status, or live-session identifier to migrate into SQLite.
+
+Claude receives a unique `--session-id` UUID. Codex receives `--no-daemon`; its launch-known ID is
+unset (D21). Both implement explicit-ID resume argument building, with no resume UI yet. Provider
+code does not inspect terminal output, alter global CLI config, or send model requests.
+
+The UI loads agent records through typed commands and refreshes them after mutations. It joins them
+with `sessions-changed` snapshots for runtime status (no session means stopped). Session snapshots
+are serialized during publication to avoid an older snapshot overtaking a concurrent exit event.
+Webview reload restores records from Rust and terminal history from the existing ring buffers.
+
+
+## Persistence, hierarchy and resume (Phase 3)
+
+```
+SessionManager
+ ├─ store: Store ──────────── SQLite file: projects, features, workspaces, agents, settings
+ ├─ lifecycle: Mutex<()> ──── serializes config changes with agent starts
+ └─ sessions: map<SessionId, Entry> ── in memory only; Entry.info.agent_id → agents.id
+```
+
+- **Store.** One `rusqlite` connection behind a mutex. The file lives in the app data folder,
+  or under `AGENT_ORGANIZER_DATA_DIR`. Migrations are numbered SQL files, applied in a transaction
+  with their `user_version` bump. A newer schema is refused. The schema holds configuration only:
+  no PID, status, terminal size or session handle. Foreign keys cascade project → features,
+  workspaces → agents. A feature delete sets `workspaces.feature_id` to NULL.
+- **Reads.** `get_tree` returns flat lists, and the frontend builds the tree with running roll-ups
+  from `sessions-changed`. `missing` is computed on every read (`hierarchy::reconcile`) and never
+  stored. The app logs a reconciliation summary at startup. The UI re-reads on window focus. After
+  a restart no sessions exist, so every agent shows as stopped.
+- **Guards.** Every mutation that depends on run state holds the lifecycle lock: deleting a
+  project or workspace, moving a folder, deleting an agent, starting. The lock is held from the
+  "nothing running" check through the database write, so a concurrent start can't slip in between.
+  Deletes remove database rows and finished terminals only, never files.
+- **Start / resume.** `start_agent(id, new|resume)` reads the agent, its workspace (folder must
+  exist), and provider paths from settings. It calls `Provider::new_session` or `resume_session`,
+  spawns, and then saves the session ID the spawn reported: Claude's assigned UUID, the resumed ID,
+  or none for a new Codex session. Each provider's `SessionIdSupport` (assigned / manual /
+  unsupported) is exposed through `list_providers`. The UI uses it to offer Resume and to explain
+  when it can't.
+- **Settings** are JSON sections (`provider_paths`, `terminal`) with per-field defaults. The
+  terminal view applies font changes live and refits, which resizes the PTY.

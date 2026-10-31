@@ -3,7 +3,7 @@ name = "agent-organizer"
 version = "0.1.0"
 description = "Organizer for AI coding-agent CLIs running in embedded terminals"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 
 [lib]
 # The `_lib` suffix keeps the lib name distinct from the bin name (cargo#8519 on Windows).
@@ -22,6 +22,8 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 which = "8"
+uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

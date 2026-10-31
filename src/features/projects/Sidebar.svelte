@@ -1,0 +1,362 @@
+<script lang="ts">
+  // Project → (Feature) → Workspace → Agent. Right-click (or the ⋯ button) opens a node's menu.
+  import { sessionStore } from "../../state/sessions.svelte";
+  import { treeStore } from "../../state/tree.svelte";
+  import { ui, type MenuItem } from "../../state/ui.svelte";
+  import { start, stop } from "../agents/actions";
+  import { startOptions } from "../agents/start";
+  import { statusLabel } from "../sessions/status";
+  import { buildTree, plural, type AgentNode, type FeatureNode, type ProjectNode, type WorkspaceNode } from "./tree";
+
+  const projects = $derived(buildTree(treeStore.tree, sessionStore.sessions));
+
+  function openMenu(event: MouseEvent, items: MenuItem[]) {
+    event.preventDefault();
+    event.stopPropagation();
+    // Keyboard-opened menus (context-menu key) report no pointer position.
+    const anchor = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const keyboard = event.clientX === 0 && event.clientY === 0;
+    ui.menu = {
+      x: keyboard || event.type === "click" ? anchor.left : event.clientX,
+      y: keyboard || event.type === "click" ? anchor.bottom : event.clientY,
+      items,
+    };
+  }
+
+  const stopReason = "Stop its running agents first";
+
+  function projectMenu({ project, running }: ProjectNode): MenuItem[] {
+    return [
+      { label: "New feature…", action: () => ui.open({ kind: "feature", projectId: project.id }) },
+      { label: "New workspace…", action: () => ui.open({ kind: "workspace", projectId: project.id, featureId: null }) },
+      "separator",
+      { label: "Rename…", action: () => ui.open({ kind: "rename", target: { kind: "project", project } }) },
+      { label: "Edit project…", action: () => ui.open({ kind: "project", project }) },
+      "separator",
+      {
+        label: "Delete project…",
+        danger: true,
+        disabled: running > 0,
+        title: running > 0 ? stopReason : undefined,
+        action: () => ui.open({ kind: "delete", target: { kind: "project", project } }),
+      },
+    ];
+  }
+
+  function featureMenu({ feature }: FeatureNode): MenuItem[] {
+    return [
+      {
+        label: "New workspace…",
+        action: () => ui.open({ kind: "workspace", projectId: feature.projectId, featureId: feature.id }),
+      },
+      "separator",
+      { label: "Rename…", action: () => ui.open({ kind: "feature", projectId: feature.projectId, feature }) },
+      { label: "Delete feature…", danger: true, action: () => ui.open({ kind: "delete", target: { kind: "feature", feature } }) },
+    ];
+  }
+
+  function workspaceMenu({ workspace, running }: WorkspaceNode): MenuItem[] {
+    return [
+      { label: "New agent…", action: () => ui.open({ kind: "agent", workspaceId: workspace.id }) },
+      "separator",
+      { label: "Rename…", action: () => ui.open({ kind: "rename", target: { kind: "workspace", workspace } }) },
+      {
+        label: "Edit workspace…",
+        action: () => ui.open({ kind: "workspace", projectId: workspace.projectId, featureId: workspace.featureId, workspace }),
+      },
+      { label: "Check folder again", action: () => ui.run(() => treeStore.refresh()) },
+      "separator",
+      {
+        label: "Delete workspace…",
+        danger: true,
+        disabled: running > 0,
+        title: running > 0 ? stopReason : undefined,
+        action: () => ui.open({ kind: "delete", target: { kind: "workspace", workspace } }),
+      },
+    ];
+  }
+
+  function agentMenu({ agent, session, live }: AgentNode, workspace: WorkspaceNode): MenuItem[] {
+    const options = startOptions(agent, treeStore.provider(agent.provider), workspace.workspace, live);
+    const lifecycle: MenuItem[] = live
+      ? [
+          {
+            label: "Stop",
+            disabled: session?.status.state === "stopping",
+            action: () => session && void stop(session.id),
+          },
+        ]
+      : [
+          ...(options.canResume ? [{ label: "Resume session", action: () => void start(agent.id, "resume") }] : []),
+          { label: "New session", disabled: !options.canStart, title: options.note ?? undefined, action: () => void start(agent.id, "new") },
+        ];
+    return [
+      ...lifecycle,
+      "separator",
+      { label: "Rename…", action: () => ui.open({ kind: "rename", target: { kind: "agent", agent } }) },
+      { label: "Edit agent…", action: () => ui.open({ kind: "agent", workspaceId: agent.workspaceId, agent }) },
+      "separator",
+      {
+        label: "Delete agent…",
+        danger: true,
+        disabled: live,
+        title: live ? "Stop the agent first" : undefined,
+        action: () => ui.open({ kind: "delete", target: { kind: "agent", agent } }),
+      },
+    ];
+  }
+</script>
+
+{#snippet toggle(id: string, hasChildren: boolean)}
+  <span class="chevron" class:open={!ui.collapsed.has(id)} class:empty={!hasChildren} aria-hidden="true">▸</span>
+{/snippet}
+
+{#snippet more(items: () => MenuItem[], label: string)}
+  <button class="more" title="Actions" aria-label="Actions for {label}" onclick={(e) => openMenu(e, items())}>⋯</button>
+{/snippet}
+
+{#snippet runningBadge(count: number, id: string)}
+  {#if count > 0 && ui.collapsed.has(id)}<span class="badge" title="{plural(count, 'running agent')}">{count}</span>{/if}
+{/snippet}
+
+{#snippet workspaceRows(node: WorkspaceNode, depth: number)}
+  {@const { workspace } = node}
+  <li>
+    <div class="row" style:--depth={depth} oncontextmenu={(e) => openMenu(e, workspaceMenu(node))} role="none">
+      <button class="node" onclick={() => ui.toggle(workspace.id)} title={workspace.path} aria-expanded={!ui.collapsed.has(workspace.id)}>
+        {@render toggle(workspace.id, node.agents.length > 0)}
+        <span class="icon" aria-hidden="true">{workspace.kind === "main" ? "⌂" : "▫"}</span>
+        <span class="label" class:missing={workspace.missing}>{workspace.name}</span>
+        {#if workspace.missing}<span class="tag warn" title="The folder {workspace.path} no longer exists">missing</span>{/if}
+        {@render runningBadge(node.running, workspace.id)}
+      </button>
+      {@render more(() => workspaceMenu(node), workspace.name)}
+    </div>
+    {#if !ui.collapsed.has(workspace.id)}
+      <ul>
+        {#each node.agents as agentNode (agentNode.agent.id)}
+          {@const { agent, session } = agentNode}
+          {@const state = session ? (session.status.state === "exited" && session.status.stopped ? "stopped" : session.status.state) : "stopped"}
+          <li>
+            <div
+              class="row"
+              class:selected={ui.selectedAgentId === agent.id}
+              style:--depth={depth + 1}
+              oncontextmenu={(e) => openMenu(e, agentMenu(agentNode, node))}
+              role="none"
+            >
+              <button class="node" onclick={() => ui.select(agent.id)} aria-current={ui.selectedAgentId === agent.id}>
+                <span class="chevron empty" aria-hidden="true">▸</span>
+                <span class="dot {state}" aria-hidden="true"></span>
+                <span class="label">{agent.name}</span>
+                <span class="status">{session ? statusLabel(session.status) : treeStore.providerName(agent.provider)}</span>
+              </button>
+              {@render more(() => agentMenu(agentNode, node), agent.name)}
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </li>
+{/snippet}
+
+<nav aria-label="Projects">
+  <header>
+    <h2>Projects</h2>
+    <button class="icon-button" title="New project" aria-label="New project" onclick={() => ui.open({ kind: "project" })}>+</button>
+    <button class="icon-button" title="Settings" aria-label="Settings" onclick={() => ui.open({ kind: "settings" })}>⚙</button>
+  </header>
+
+  {#if treeStore.loaded && projects.length === 0}
+    <div class="empty">
+      <p>No projects yet.</p>
+      <button class="primary" onclick={() => ui.open({ kind: "project" })}>New project</button>
+    </div>
+  {/if}
+
+  <ul class="tree">
+    {#each projects as node (node.project.id)}
+      {@const { project } = node}
+      {@const hasChildren = node.features.length + node.workspaces.length > 0}
+      <li>
+        <div class="row project" style:--depth={0} oncontextmenu={(e) => openMenu(e, projectMenu(node))} role="none">
+          <button class="node" onclick={() => ui.toggle(project.id)} title={project.rootPath} aria-expanded={!ui.collapsed.has(project.id)}>
+            {@render toggle(project.id, hasChildren)}
+            <span class="label">{project.name}</span>
+            {@render runningBadge(node.running, project.id)}
+          </button>
+          {@render more(() => projectMenu(node), project.name)}
+        </div>
+        {#if !ui.collapsed.has(project.id)}
+          <ul>
+            {#each node.features as featureNode (featureNode.feature.id)}
+              {@const { feature } = featureNode}
+              <li>
+                <div class="row" style:--depth={1} oncontextmenu={(e) => openMenu(e, featureMenu(featureNode))} role="none">
+                  <button class="node" onclick={() => ui.toggle(feature.id)} aria-expanded={!ui.collapsed.has(feature.id)}>
+                    {@render toggle(feature.id, featureNode.workspaces.length > 0)}
+                    <span class="icon" aria-hidden="true">◇</span>
+                    <span class="label">{feature.name}</span>
+                    {@render runningBadge(featureNode.running, feature.id)}
+                  </button>
+                  {@render more(() => featureMenu(featureNode), feature.name)}
+                </div>
+                {#if !ui.collapsed.has(feature.id)}
+                  <ul>
+                    {#each featureNode.workspaces as workspaceNode (workspaceNode.workspace.id)}
+                      {@render workspaceRows(workspaceNode, 2)}
+                    {/each}
+                  </ul>
+                {/if}
+              </li>
+            {/each}
+            {#each node.workspaces as workspaceNode (workspaceNode.workspace.id)}
+              {@render workspaceRows(workspaceNode, 1)}
+            {/each}
+          </ul>
+        {/if}
+      </li>
+    {/each}
+  </ul>
+</nav>
+
+<style>
+  nav {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 8px 8px 6px 12px;
+  }
+  header h2 {
+    flex: 1;
+    margin: 0;
+  }
+  .icon-button {
+    width: 24px;
+    height: 22px;
+    padding: 0;
+    line-height: 1;
+  }
+  .empty {
+    padding: 8px 12px;
+    color: var(--muted);
+  }
+  .empty p {
+    margin: 0 0 8px;
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .tree {
+    overflow-y: auto;
+    padding-bottom: 8px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    padding-left: calc(6px + var(--depth) * 14px);
+    padding-right: 4px;
+  }
+  .row:hover {
+    background: var(--hover);
+  }
+  .row.selected {
+    background: var(--selected);
+  }
+  .node {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 4px;
+    text-align: left;
+    background: none;
+    border: 0;
+    border-radius: 0;
+  }
+  .node:hover:not(:disabled) {
+    background: none;
+  }
+  .project .label {
+    font-weight: 600;
+  }
+  .label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .label.missing {
+    color: var(--muted);
+    text-decoration: line-through;
+  }
+  .chevron {
+    flex: none;
+    width: 12px;
+    font-size: 13px;
+    line-height: 1;
+    text-align: center;
+    color: var(--muted);
+    transition: transform 80ms;
+  }
+  .chevron.open {
+    transform: rotate(90deg);
+  }
+  .chevron.empty {
+    visibility: hidden;
+  }
+  .icon {
+    flex: none;
+    width: 12px;
+    color: var(--muted);
+    text-align: center;
+  }
+  .status {
+    flex: none;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .tag {
+    flex: none;
+    padding: 0 5px;
+    font-size: 10px;
+    border-radius: 8px;
+  }
+  .tag.warn {
+    color: var(--bg);
+    background: var(--warn);
+  }
+  .badge {
+    flex: none;
+    min-width: 16px;
+    padding: 0 4px;
+    font-size: 10px;
+    text-align: center;
+    color: var(--bg);
+    background: var(--ok);
+    border-radius: 8px;
+  }
+  .more {
+    flex: none;
+    width: 20px;
+    padding: 0;
+    color: var(--muted);
+    background: none;
+    border: 0;
+    visibility: hidden;
+  }
+  .row:hover .more,
+  .row.selected .more,
+  .more:focus-visible {
+    visibility: visible;
+  }
+</style>

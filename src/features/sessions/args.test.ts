@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitArgs } from "./args";
+import { joinArgs, splitArgs } from "./args";
 
 describe("splitArgs", () => {
   it("splits on whitespace", () => {
@@ -24,5 +24,20 @@ describe("splitArgs", () => {
 
   it("returns nothing for empty input", () => {
     expect(splitArgs("   ")).toEqual([]);
+  });
+});
+
+describe("joinArgs", () => {
+  it("round-trips through splitArgs", () => {
+    const cases = [
+      [],
+      ["--model", "two words", ""],
+      ["C:\\Program Files\\x", `say "hi"`, "it's", `both ' and "`, "\ttab"],
+    ];
+    for (const args of cases) expect(splitArgs(joinArgs(args))).toEqual(args);
+  });
+
+  it("leaves plain arguments unquoted", () => {
+    expect(joinArgs(["-a", "--x=1", "C:\\dir"])).toBe("-a --x=1 C:\\dir");
   });
 });

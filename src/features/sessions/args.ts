@@ -26,3 +26,25 @@ export function splitArgs(input: string): string[] {
   if (inArg) args.push(current);
   return args;
 }
+
+/** The inverse of `splitArgs`, for editing: quotes only where needed. */
+export function joinArgs(args: string[]): string {
+  return args.map(quoteArg).join(" ");
+}
+
+function quoteArg(arg: string): string {
+  if (arg !== "" && !/[\s"']/.test(arg)) return arg;
+  // Double quotes around everything except '"' itself, which goes in single quotes. Adjacent
+  // quoted parts join into one argument.
+  let out = "";
+  let open: '"' | "'" | null = null;
+  for (const ch of arg) {
+    const want = ch === '"' ? "'" : '"';
+    if (open !== want) {
+      out += (open ?? "") + want;
+      open = want;
+    }
+    out += ch;
+  }
+  return open ? out + open : '""';
+}

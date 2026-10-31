@@ -4,7 +4,6 @@ use std::path::PathBuf;
 
 use super::{LaunchRequest, LaunchSpec, Provider, ProviderError};
 use crate::domain::ProviderId;
-use crate::platform::exe;
 
 pub struct CustomCommand;
 
@@ -24,12 +23,12 @@ impl Provider for CustomCommand {
             .map(str::trim)
             .filter(|e| !e.is_empty())
             .ok_or(ProviderError::MissingExecutable)?;
-        let path = std::env::var_os("PATH");
-        Ok(exe::resolve(executable, &request.cwd, path.as_deref())?)
+        super::resolve_cli(request, executable)
     }
 
     fn new_session(&self, request: &LaunchRequest) -> Result<LaunchSpec, ProviderError> {
         Ok(LaunchSpec {
+            provider_session_id: None,
             program: self.resolve_executable(request)?,
             args: request.args.clone(),
             env: request.env.clone(),

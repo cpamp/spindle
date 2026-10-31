@@ -18,6 +18,7 @@
     writeInput,
     writeInputBytes,
   } from "../services/sessions";
+  import { settingsStore } from "../state/settings.svelte";
   import { OutputStream } from "./stream";
   import { terminalTheme } from "./theme";
 
@@ -25,18 +26,31 @@
 
   let container: HTMLDivElement;
   let attachError = $state<string | null>(null);
+  let current: Terminal | undefined;
+  const fit = new FitAddon();
+
+  // Font settings apply live; refitting resizes the PTY to the new cell size.
+  $effect(() => {
+    const { fontFamily, fontSize } = settingsStore.settings.terminal;
+    const term = current;
+    if (!term || (term.options.fontFamily === fontFamily && term.options.fontSize === fontSize)) return;
+    term.options.fontFamily = fontFamily;
+    term.options.fontSize = fontSize;
+    fit.fit();
+  });
 
   onMount(() => {
     const id = sessionId;
+    const { fontFamily, fontSize } = settingsStore.settings.terminal;
     const term = new Terminal({
       allowProposedApi: true,
       cursorBlink: true,
-      fontFamily: '"Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace',
-      fontSize: 13,
+      fontFamily,
+      fontSize,
       scrollback: 10_000,
       theme: terminalTheme,
     });
-    const fit = new FitAddon();
+    current = term;
     term.loadAddon(fit);
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = "11";
@@ -121,6 +135,7 @@
       cancelAnimationFrame(frame);
       inputs.forEach((d) => d.dispose());
       if (subscriber !== null) void detachSession(id, subscriber).catch(() => {});
+      current = undefined;
       term.dispose();
     };
   });

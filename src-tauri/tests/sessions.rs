@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use agent_organizer_lib::agents::providers::{LaunchRequest, ProviderRegistry};
 use agent_organizer_lib::agents::{CreateSession, SessionEvents, SessionManager};
 use agent_organizer_lib::domain::{ProviderId, SessionId, SessionInfo, SessionStatus};
+use agent_organizer_lib::storage::Store;
 use agent_organizer_lib::terminal::frame;
 use agent_organizer_lib::terminal::{OutputSink, TermSize};
 
@@ -18,7 +19,11 @@ impl SessionEvents for NoEvents {
 }
 
 fn manager() -> SessionManager {
-    SessionManager::new(ProviderRegistry::builtin(), Box::new(NoEvents))
+    SessionManager::new(
+        ProviderRegistry::builtin(),
+        Store::open_in_memory().unwrap(),
+        Box::new(NoEvents),
+    )
 }
 
 /// Collects frames like the frontend does: data is appended, a reset clears.
@@ -556,4 +561,94 @@ mod windows {
             SessionStatus::Exited { code: Some(0), .. }
         ));
     }
+}
+
+/// Opt-in: starts installed real CLIs, without sending a model prompt. This verifies ConPTY
+/// startup and independent process ownership, not account login or model responses.
+#[cfg(windows)]
+#[test]
+#[ignore = "requires installed Claude Code and Codex; run explicitly on Windows"]
+fn phase2_installed_providers_share_directory() {
+    use agent_organizer_lib::agents::configuration::{NewAgent, StartMode};
+    use agent_organizer_lib::agents::hierarchy::NewProject;
+    let manager = manager();
+    let cwd = std::env::temp_dir().join(format!("ao-phase2-providers-{}", std::process::id()));
+    std::fs::create_dir_all(&cwd).unwrap();
+    manager
+        .create_project(NewProject {
+            name: "Provider probe".into(),
+            root_path: cwd.to_string_lossy().into_owned(),
+            add_root_workspace: true,
+        })
+        .unwrap();
+    let workspace_id = manager.tree().unwrap().workspaces[0].id.clone();
+    let mut sessions = Vec::new();
+    let mut views = Vec::new();
+    for (index, provider) in [
+        ProviderId::ClaudeCode,
+        ProviderId::ClaudeCode,
+        ProviderId::Codex,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let agent = manager
+            .create_agent(NewAgent {
+                name: format!("Provider probe {index}"),
+                provider,
+                workspace_id: workspace_id.clone(),
+                executable: None,
+                extra_args: vec![],
+                env_overrides: Default::default(),
+            })
+            .unwrap();
+        let session = manager.start_agent(&agent.id, StartMode::New).unwrap();
+        views.push(View::attach(&manager, session.id));
+        sessions.push(session);
+    }
+    for view in &views {
+        view.wait_until("interactive startup output", |s| s.len() > 100);
+    }
+    // Startup UI may be onboarding or a trust prompt. Do not accept those automatically.
+    std::thread::sleep(Duration::from_secs(3));
+    for session in &sessions {
+        assert_eq!(status(&manager, session.id), Some(SessionStatus::Running));
+    }
+    assert_ne!(sessions[0].pid, sessions[1].pid);
+    assert_ne!(sessions[1].pid, sessions[2].pid);
+    assert_ne!(
+        sessions[0].provider_session_id,
+        sessions[1].provider_session_id
+    );
+    assert!(sessions[0].provider_session_id.is_some());
+    assert!(sessions[2].provider_session_id.is_none());
+    assert!(sessions[2].program.to_lowercase().ends_with("codex.cmd"));
+    manager.stop(sessions[0].id).unwrap();
+    assert!(matches!(
+        wait_exited(&manager, sessions[0].id),
+        SessionStatus::Exited { stopped: true, .. }
+    ));
+    assert_eq!(
+        status(&manager, sessions[1].id),
+        Some(SessionStatus::Running)
+    );
+    assert_eq!(
+        status(&manager, sessions[2].id),
+        Some(SessionStatus::Running)
+    );
+    // Force a real provider crash; other sessions must keep running.
+    let killed = std::process::Command::new("taskkill.exe")
+        .args(["/F", "/PID", &sessions[1].pid.unwrap().to_string()])
+        .output()
+        .unwrap();
+    assert!(killed.status.success());
+    assert!(
+        matches!(wait_exited(&manager, sessions[1].id), SessionStatus::Exited { stopped: false, code: Some(code) } if code != 0)
+    );
+    assert_eq!(
+        status(&manager, sessions[2].id),
+        Some(SessionStatus::Running)
+    );
+    manager.shutdown();
+    std::fs::remove_dir_all(cwd).unwrap();
 }

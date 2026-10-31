@@ -1,5 +1,5 @@
 //! Owns every running session: creation through a provider, I/O routing, stop escalation,
-//! and status reporting. Sessions live in memory only.
+//! and status reporting. Sessions live in memory only; saved configuration lives in `store`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::providers::{LaunchRequest, ProviderError, ProviderRegistry};
-use crate::domain::{ProviderId, SessionId, SessionInfo, SessionStatus};
+use crate::domain::{ProviderId, ProviderInfo, SessionId, SessionInfo, SessionStatus};
+use crate::storage::{StorageError, Store};
 use crate::terminal::{AttachInfo, OutputSink, PtyError, SpawnSpec, TermSize, TerminalSession};
 
 /// Stop escalation (Spec §5): Ctrl+C, then close the console, then kill the tree.
@@ -41,26 +42,37 @@ pub enum SessionError {
     CwdNotDir(PathBuf),
     #[error("No working directory was given and no home folder was found.")]
     NoHomeDir,
+    #[error("{0}")]
+    Configuration(String),
     #[error(transparent)]
     Provider(#[from] ProviderError),
     #[error(transparent)]
     Pty(#[from] PtyError),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
 }
 
 #[derive(Clone)]
 pub struct SessionManager {
-    inner: Arc<Inner>,
+    pub(super) inner: Arc<Inner>,
 }
 
-struct Inner {
-    sessions: Mutex<BTreeMap<SessionId, Arc<Entry>>>,
+pub(super) struct Inner {
+    /// Saved configuration. Never holds runtime state.
+    pub(super) store: Store,
+    /// Serializes configuration changes with agent starts, so a check like "no agent in this
+    /// workspace is running" stays true until the change is written.
+    pub(super) lifecycle: Mutex<()>,
+    pub(super) sessions: Mutex<BTreeMap<SessionId, Arc<Entry>>>,
+    publish_lock: Mutex<()>,
     next_id: AtomicU64,
-    providers: ProviderRegistry,
+    pub(super) providers: ProviderRegistry,
     events: Box<dyn SessionEvents>,
 }
 
-struct Entry {
-    info: SessionInfo,
+pub(super) struct Entry {
+    pub(super) title: Mutex<String>,
+    pub(super) info: SessionInfo,
     /// Shared with the exit callback, which may run before the entry is registered.
     status: Arc<Mutex<SessionStatus>>,
     stop_requested: Arc<AtomicBool>,
@@ -68,10 +80,13 @@ struct Entry {
 }
 
 impl SessionManager {
-    pub fn new(providers: ProviderRegistry, events: Box<dyn SessionEvents>) -> Self {
+    pub fn new(providers: ProviderRegistry, store: Store, events: Box<dyn SessionEvents>) -> Self {
         Self {
             inner: Arc::new(Inner {
+                store,
+                lifecycle: Mutex::new(()),
                 sessions: Mutex::new(BTreeMap::new()),
+                publish_lock: Mutex::new(()),
                 next_id: AtomicU64::new(1),
                 providers,
                 events,
@@ -80,6 +95,20 @@ impl SessionManager {
     }
 
     pub fn create(&self, request: CreateSession) -> Result<SessionInfo, SessionError> {
+        self.create_for_agent(request, None, None)
+    }
+
+    pub fn providers(&self) -> Vec<ProviderInfo> {
+        self.inner.providers.all()
+    }
+
+    /// `resume` is a provider session ID to continue instead of starting fresh.
+    pub(super) fn create_for_agent(
+        &self,
+        request: CreateSession,
+        agent_id: Option<String>,
+        resume: Option<&str>,
+    ) -> Result<SessionInfo, SessionError> {
         let cwd = resolve_cwd(&request.launch.cwd)?;
         let launch = LaunchRequest {
             cwd: cwd.clone(),
@@ -87,7 +116,10 @@ impl SessionManager {
         };
         let provider = self.inner.providers.get(request.provider);
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut spec = provider.new_session(&launch)?;
+        let mut spec = match resume {
+            Some(id) => provider.resume_session(&launch, id)?,
+            None => provider.new_session(&launch)?,
+        };
         let attention = provider.attention_setup(id);
         spec.args.extend(attention.args);
         spec.env.extend(attention.env);
@@ -131,6 +163,8 @@ impl SessionManager {
 
         let info = SessionInfo {
             id,
+            agent_id,
+            provider_session_id: spec.provider_session_id,
             title,
             provider: request.provider,
             program,
@@ -141,6 +175,7 @@ impl SessionManager {
             started_at_ms: now_ms(),
         };
         let entry = Arc::new(Entry {
+            title: Mutex::new(info.title.clone()),
             info,
             status,
             stop_requested,
@@ -260,7 +295,9 @@ impl Inner {
             .collect()
     }
 
-    fn publish(&self) {
+    pub(super) fn publish(&self) {
+        // Snapshot and delivery must stay ordered across concurrent exits.
+        let _publishing = lock(&self.publish_lock);
         self.events.sessions_changed(self.list());
     }
 
@@ -276,6 +313,7 @@ impl Inner {
 impl Entry {
     fn snapshot(&self) -> SessionInfo {
         SessionInfo {
+            title: lock(&self.title).clone(),
             status: *lock(&self.status),
             ..self.info.clone()
         }
@@ -308,7 +346,7 @@ fn escalate_stop(term: &TerminalSession, interrupt_first: bool) {
     term.terminate_tree();
 }
 
-fn resolve_cwd(cwd: &Path) -> Result<PathBuf, SessionError> {
+pub(super) fn resolve_cwd(cwd: &Path) -> Result<PathBuf, SessionError> {
     if cwd.as_os_str().is_empty() {
         return std::env::home_dir().ok_or(SessionError::NoHomeDir);
     }
@@ -335,7 +373,7 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 

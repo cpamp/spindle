@@ -11,7 +11,9 @@ export type SessionStatus =
 export interface SessionInfo {
   id: number;
   title: string;
-  provider: "custom";
+  agentId: string | null;
+  providerSessionId: string | null;
+  provider: import("./agents").ProviderId;
   program: string;
   args: string[];
   cwd: string;
@@ -20,22 +22,10 @@ export interface SessionInfo {
   startedAtMs: number;
 }
 
-export interface NewSession {
-  executable: string;
-  args: string[];
-  cwd: string;
-  title?: string;
-  cols: number;
-  rows: number;
-}
-
 export interface AttachInfo {
   subscriber: number;
   replayEnd: number;
 }
-
-export const createSession = (request: NewSession) =>
-  invoke<SessionInfo>("create_session", { request });
 
 export const listSessions = () => invoke<SessionInfo[]>("list_sessions");
 

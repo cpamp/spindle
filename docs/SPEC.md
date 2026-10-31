@@ -49,7 +49,7 @@ Workspace 1──* Agent
 
 - **Project**: name + root path. Non-Git folders are allowed; Git features are then disabled.
 - **Feature**: named grouping of work inside a project. Optional. A workspace with no feature appears directly under its project.
-- **Workspace**: a directory agents run in. Has path, kind (`main` | `worktree` | `plain`), optional branch, and a derived `missing` flag.
+- **Workspace**: a directory agents run in. Has name, path, kind (`main` | `worktree` | `plain`), optional branch, and a derived `missing` flag.
 - **Agent**: saved configuration: name, provider, workspace, extra args, env overrides, last known provider session ID, notification preference.
 
 Rules:

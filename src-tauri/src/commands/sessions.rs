@@ -1,27 +1,14 @@
 use std::sync::Arc;
 
-use serde::Deserialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, State};
 
 use super::user_error;
-use crate::agents::providers::LaunchRequest;
-use crate::agents::{CreateSession, SessionManager};
-use crate::domain::{ProviderId, SessionId, SessionInfo};
+use crate::agents::SessionManager;
+use crate::domain::{SessionId, SessionInfo};
 use crate::terminal::{AttachInfo, OutputSink, TermSize};
 
 type CommandResult<T> = Result<T, String>;
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NewSession {
-    executable: String,
-    args: Vec<String>,
-    cwd: String,
-    title: Option<String>,
-    cols: u16,
-    rows: u16,
-}
 
 struct ChannelSink(Channel<InvokeResponseBody>);
 
@@ -29,29 +16,6 @@ impl OutputSink for ChannelSink {
     fn send(&self, frame: Vec<u8>) -> bool {
         self.0.send(InvokeResponseBody::Raw(frame)).is_ok()
     }
-}
-
-#[tauri::command]
-pub async fn create_session(
-    manager: State<'_, SessionManager>,
-    request: NewSession,
-) -> CommandResult<SessionInfo> {
-    manager
-        .create(CreateSession {
-            provider: ProviderId::Custom,
-            title: request.title,
-            launch: LaunchRequest {
-                executable: Some(request.executable),
-                args: request.args,
-                cwd: request.cwd.trim().into(),
-                env: Vec::new(),
-            },
-            size: TermSize {
-                cols: request.cols,
-                rows: request.rows,
-            },
-        })
-        .map_err(user_error)
 }
 
 #[tauri::command]

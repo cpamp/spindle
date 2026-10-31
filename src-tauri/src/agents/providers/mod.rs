@@ -1,11 +1,14 @@
 //! The provider boundary (Spec §6). Everything provider-specific lives behind `Provider`;
 //! adding a provider means adding a module here and registering it in `ProviderRegistry`.
 
+pub mod claude;
+pub mod codex;
 pub mod custom;
 
 use std::path::PathBuf;
 
-use crate::domain::{ProviderId, SessionId};
+pub use crate::domain::SessionIdSupport;
+use crate::domain::{ProviderId, ProviderInfo, SessionId};
 use crate::platform::exe::ExeError;
 
 /// What the user (later: a saved agent) asked to launch.
@@ -22,17 +25,11 @@ pub struct LaunchRequest {
 /// A fully resolved launch: absolute program, final args and env overrides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchSpec {
+    pub provider_session_id: Option<String>,
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
-}
-
-/// How a provider's own session (conversation) ID can be obtained.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SessionIdSupport {
-    /// The CLI offers no reliable way; sessions always start fresh.
-    Unsupported,
 }
 
 /// Per-session settings that route attention events (Spec §7) back to the app.
@@ -46,6 +43,8 @@ pub struct AttentionSetup {
 pub enum ProviderError {
     #[error("Enter the executable to run.")]
     MissingExecutable,
+    #[error("{0}")]
+    InvalidArguments(String),
     #[error(transparent)]
     Executable(#[from] ExeError),
     #[error("{provider} can't resume a previous session.")]
@@ -87,8 +86,23 @@ pub struct ProviderRegistry {
 impl ProviderRegistry {
     pub fn builtin() -> Self {
         Self {
-            providers: vec![Box::new(custom::CustomCommand)],
+            providers: vec![
+                Box::new(custom::CustomCommand),
+                Box::new(claude::ClaudeCode),
+                Box::new(codex::Codex),
+            ],
         }
+    }
+
+    pub fn all(&self) -> Vec<ProviderInfo> {
+        self.providers
+            .iter()
+            .map(|p| ProviderInfo {
+                id: p.id(),
+                display_name: p.display_name(),
+                session_ids: p.session_id_support(),
+            })
+            .collect()
     }
 
     pub fn get(&self, id: ProviderId) -> &dyn Provider {
@@ -107,6 +121,185 @@ mod tests {
     #[test]
     fn registry_has_every_provider() {
         let registry = ProviderRegistry::builtin();
-        assert_eq!(registry.get(ProviderId::Custom).id(), ProviderId::Custom);
+        for id in ProviderId::ALL {
+            assert_eq!(registry.get(id).id(), id);
+        }
+        assert_eq!(registry.all().len(), ProviderId::ALL.len());
+    }
+}
+
+/// Resolve against the environment the child will actually receive.
+fn resolve_cli(request: &LaunchRequest, default: &str) -> Result<PathBuf, ProviderError> {
+    let executable = request
+        .executable
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default);
+    let inherited = std::env::var_os("PATH");
+    let path = request
+        .env
+        .iter()
+        .rev()
+        .find(|(k, _)| {
+            if cfg!(windows) {
+                k.eq_ignore_ascii_case("PATH")
+            } else {
+                k == "PATH"
+            }
+        })
+        .map(|(_, v)| std::ffi::OsStr::new(v))
+        .or(inherited.as_deref());
+    Ok(crate::platform::exe::resolve(
+        executable,
+        &request.cwd,
+        path,
+    )?)
+}
+
+fn validate_id(id: &str) -> Result<(), ProviderError> {
+    uuid::Uuid::parse_str(id).map(|_| ()).map_err(|_| {
+        ProviderError::InvalidArguments("The provider session ID must be a UUID.".into())
+    })
+}
+
+fn reject_flags(args: &[String], flags: &[&str]) -> Result<(), ProviderError> {
+    for arg in args {
+        let flag = arg.split('=').next().unwrap_or(arg);
+        if flags
+            .iter()
+            .any(|f| flag == *f || (f.len() == 2 && !arg.starts_with("--") && arg.starts_with(f)))
+        {
+            return Err(ProviderError::InvalidArguments(format!(
+                "'{flag}' conflicts with an independent, foreground agent session. Remove it from extra arguments."
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+    fn request() -> LaunchRequest {
+        LaunchRequest {
+            executable: Some(
+                std::env::current_exe()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            args: vec!["--model".into(), "two words".into()],
+            cwd: std::env::temp_dir(),
+            env: vec![("TEST_PROVIDER_ENV".into(), "a=b".into())],
+        }
+    }
+    #[test]
+    fn claude_assigns_unique_ids_and_preserves_options() {
+        let request = request();
+        let a = claude::ClaudeCode.new_session(&request).unwrap();
+        let b = claude::ClaudeCode.new_session(&request).unwrap();
+        let id = a.provider_session_id.as_deref().unwrap();
+        assert!(uuid::Uuid::parse_str(id).is_ok());
+        assert_ne!(a.provider_session_id, b.provider_session_id);
+        assert_eq!(a.args, vec!["--session-id", id, "--model", "two words"]);
+        assert_eq!(a.env, request.env);
+        assert_eq!(a.cwd, request.cwd);
+        assert_eq!(a.program, std::env::current_exe().unwrap());
+        let resumed = claude::ClaudeCode.resume_session(&request, id).unwrap();
+        assert_eq!(resumed.args, vec!["--resume", id, "--model", "two words"]);
+        assert_eq!(resumed.provider_session_id.as_deref(), Some(id));
+    }
+    #[test]
+    fn resume_support_matches_the_installed_clis() {
+        let registry = ProviderRegistry::builtin();
+        let support = |id| registry.get(id).session_id_support();
+        assert_eq!(support(ProviderId::ClaudeCode), SessionIdSupport::Assigned);
+        assert_eq!(support(ProviderId::Codex), SessionIdSupport::Manual);
+        assert_eq!(support(ProviderId::Custom), SessionIdSupport::Unsupported);
+        assert!(support(ProviderId::Codex).can_resume());
+        assert!(!support(ProviderId::Custom).can_resume());
+    }
+    #[test]
+    fn codex_uses_foreground_mode_and_explicit_resume_id() {
+        let request = request();
+        let fresh = codex::Codex.new_session(&request).unwrap();
+        assert_eq!(fresh.args, vec!["--no-daemon", "--model", "two words"]);
+        assert_eq!(fresh.provider_session_id, None);
+        assert_eq!(fresh.env, request.env);
+        assert_eq!(fresh.cwd, request.cwd);
+        let id = uuid::Uuid::new_v4().to_string();
+        let resumed = codex::Codex.resume_session(&request, &id).unwrap();
+        assert_eq!(
+            resumed.args,
+            vec!["--no-daemon", "resume", &id, "--model", "two words"]
+        );
+        assert_eq!(resumed.provider_session_id, Some(id));
+    }
+    #[test]
+    fn rejects_conflicting_session_and_directory_options() {
+        for (provider, flags) in [
+            (
+                ProviderId::ClaudeCode,
+                vec![
+                    "--session-id=x",
+                    "--resume",
+                    "-rabc",
+                    "--continue",
+                    "--bg",
+                    "--print",
+                    "--worktree",
+                ],
+            ),
+            (
+                ProviderId::Codex,
+                vec![
+                    "resume",
+                    "fork",
+                    "--remote=x",
+                    "--cd",
+                    "-Celsewhere",
+                    "--worktree",
+                ],
+            ),
+        ] {
+            for flag in flags {
+                let mut r = request();
+                r.args = vec![flag.into()];
+                assert!(
+                    ProviderRegistry::builtin()
+                        .get(provider)
+                        .new_session(&r)
+                        .is_err(),
+                    "{flag}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn invalid_resume_ids_rejected() {
+        for id in ["", "--last", "not-a-uuid"] {
+            assert!(claude::ClaudeCode.resume_session(&request(), id).is_err());
+            assert!(codex::Codex.resume_session(&request(), id).is_err());
+        }
+    }
+    #[test]
+    fn provider_path_override_recovers_missing_path() {
+        for id in [ProviderId::ClaudeCode, ProviderId::Codex] {
+            let mut r = request();
+            r.env = vec![(
+                "PATH".into(),
+                std::env::temp_dir()
+                    .join("ao-no-clis")
+                    .to_string_lossy()
+                    .into_owned(),
+            )];
+            r.executable = None;
+            let registry = ProviderRegistry::builtin();
+            let err = registry.get(id).new_session(&r).unwrap_err().to_string();
+            assert!(err.contains("was not found on PATH"), "{err}");
+            r.executable = request().executable;
+            assert!(registry.get(id).new_session(&r).is_ok());
+        }
     }
 }
