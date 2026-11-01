@@ -4,7 +4,7 @@
   import { removeAgent } from "../../services/agents";
   import { deleteFeature, deleteProject, deleteWorkspace } from "../../services/projects";
   import { treeStore } from "../../state/tree.svelte";
-  import { ui, type DeleteTarget } from "../../state/ui.svelte";
+  import type { DeleteTarget } from "../../state/ui.svelte";
   import { plural } from "./tree";
 
   let { target }: { target: DeleteTarget } = $props();
@@ -52,7 +52,7 @@
         break;
     }
     await treeStore.refresh();
-    if (ui.selectedAgentId && !treeStore.tree.agents.some((a) => a.id === ui.selectedAgentId)) ui.select(null);
+    // Panes showing a deleted agent are emptied by App's tree watcher.
   }
 </script>
 

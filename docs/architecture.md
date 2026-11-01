@@ -1,4 +1,4 @@
-# Architecture (Phase 5)
+# Architecture (Phase 6)
 
 ## Module layout
 
@@ -26,6 +26,8 @@ src-tauri/src/
     frame.rs            binary output frame encoding
     startup.rs          answers ConPTY's startup cursor query (Windows)
   platform/
+    dialog.rs           native error box for startup failures (MessageBoxW on Windows)
+    info.rs             per-OS UI defaults (terminal font, example paths/shell, settings limits)
     exe.rs              executable resolution (PATH + PATHEXT), .cmd/.bat launch wrapping
     process_tree.rs     Job Object (Windows) / process group (Unix) per session
     ipc.rs              local one-message IPC: named pipe (Windows) / Unix socket
@@ -38,7 +40,9 @@ src/
   features/workspaces/ workspace dialog (folder, create worktree, import worktree)
   features/git/       workspace Git panel, changed-file list, removal and prune dialogs
   features/agents/    agent panel (Resume / New session / Stop), agent dialog, start options
-  features/settings/  settings dialog (provider paths, terminal font)
+  features/settings/  settings dialog (provider paths, worktrees, theme, terminal font, attention)
+  features/layout/    split-view model (pure, tested), pane grid, layout toolbar
+  features/shortcuts/ shortcut matcher (pure, tested) and the shortcut list dialog
   features/sessions/  argument parsing and status formatting
   components/         generic UI (form dialog, context menu, quit dialog)
 ```
@@ -221,3 +225,27 @@ PTY output → BEL detector, unfocused byte count; 1 s ticker → quiet ──�
   shows a WinRT toast. Its click handler restores and focuses the main window and emits
   `attention-activate`; the page expands the tree to that agent and selects it, and the focus
   report then clears the attention.
+
+
+## Split view, keyboard and errors (Phase 6)
+
+```
+ui.layout = { arrangement: columns|rows|grid, panes: [{id, agentId|null}…1–4], focused, lastSplit }
+   │  persisted to localStorage "pane-layout" on every change (decisions D41)
+   ├─ PaneGrid: one AgentPanel per pane, keyed by pane.id → TerminalView(sessionId, active)
+   ├─ ui.selectedAgentId = panes[focused].agentId → set_attention_focus, Git panel, sidebar highlight
+   └─ window keydown (capture) → matchShortcut → select / cycle / arrange / open dialog (D42)
+```
+
+- **Views.** Every visible pane attaches its own subscriber (Phase 1 flow control is per view), so
+  four flooding panes each have their own 1 MiB ack window. Only the focused pane's terminal takes
+  keyboard focus. An agent is shown in at most one pane, so one view owns a PTY's size. Hidden agents
+  still cost the UI nothing.
+- **Selection.** `ui.select(agent)` focuses the pane that already shows the agent, or replaces the
+  focused pane's agent. Clicking or tabbing into a pane focuses it. A clicked workspace drives the
+  Git panel until an agent or pane is focused again.
+- **Errors.** Command failures → `ui.error` → one error bar. Terminal I/O failures show in the pane's
+  terminal. Unhandled promise rejections are caught by a window handler. Startup failures in Rust
+  show a native message box (D44).
+- **Theme.** `settings.appearance.theme` → `data-theme` on `<html>` (CSS variables) and
+  `terminal.options.theme` (xterm palette), both applied live.

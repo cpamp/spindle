@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Agent } from "../../services/agents";
 import type { Tree, Workspace } from "../../services/projects";
 import type { Attention, SessionInfo, SessionStatus } from "../../services/sessions";
-import { buildTree, plural } from "./tree";
+import { agentOrder, buildTree, plural } from "./tree";
 
 const workspace = (id: string, projectId: string, featureId: string | null): Workspace => ({
   id, projectId, featureId, name: id, path: `C:/${id}`, kind: "plain", branch: null, missing: false,
@@ -35,6 +35,10 @@ describe("buildTree", () => {
     expect(one?.agentCount).toBe(3);
     expect(two?.features).toEqual([]);
     expect(two?.workspaces[0]?.agents[0]?.session).toBeUndefined();
+  });
+
+  it("orders agents as the sidebar shows them: features first, then ungrouped workspaces", () => {
+    expect(agentOrder(buildTree(tree, []))).toEqual(["a2", "a3", "a1", "a4"]);
   });
 
   it("rolls running agents up to workspace, feature and project", () => {

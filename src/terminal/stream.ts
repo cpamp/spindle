@@ -79,6 +79,7 @@ export class OutputStream {
       while (this.pendingAck !== null && !this.disposed) {
         const offset = this.pendingAck;
         this.pendingAck = null;
+        // Only fails once the session is gone; the view then shows its exit or attach error.
         await this.sendAck(offset).catch(() => {});
       }
     } finally {

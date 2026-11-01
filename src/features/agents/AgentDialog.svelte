@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import FormDialog from "../../components/FormDialog.svelte";
   import { createAgent, updateAgent, type Agent, type ProviderId } from "../../services/agents";
+  import { settingsStore } from "../../state/settings.svelte";
   import { treeStore } from "../../state/tree.svelte";
   import { joinArgs, splitArgs } from "../sessions/args";
   import { formatEnv, parseEnv } from "./env";
@@ -45,7 +46,7 @@
     </select>
   </label>
   {#if provider === "custom"}
-    <label>Executable<input bind:value={executable} placeholder="powershell.exe" required spellcheck="false" /></label>
+    <label>Executable<input bind:value={executable} placeholder={settingsStore.platform.shellExample} required spellcheck="false" /></label>
   {:else}
     <p class="hint">The {info?.displayName} executable comes from PATH or Settings.</p>
   {/if}

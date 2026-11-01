@@ -7,8 +7,8 @@ use agent_organizer_lib::agents::hierarchy::{
 };
 use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
 use agent_organizer_lib::domain::{
-    Agent, AppSettings, NotificationSettings, ProviderId, ProviderSettings, SessionInfo,
-    SessionStatus, TerminalSettings, Workspace, WorkspaceKind,
+    Agent, AppSettings, AppearanceSettings, NotificationSettings, ProviderId, ProviderSettings,
+    SessionInfo, SessionStatus, TerminalSettings, Theme, Workspace, WorkspaceKind,
 };
 use agent_organizer_lib::storage::Store;
 use std::collections::BTreeMap;
@@ -336,6 +336,9 @@ fn everything_reappears_after_restart() {
                 enabled: false,
                 bell: true,
                 quiet_seconds: 45,
+            },
+            appearance: AppearanceSettings {
+                theme: Theme::Light,
             },
         };
         manager.set_settings(settings.clone()).unwrap();

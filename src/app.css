@@ -1,4 +1,9 @@
 :root {
+  /* Spacing scale: use these instead of ad-hoc pixel values. */
+  --space-1: 4px;
+  --space-2: 6px;
+  --space-3: 10px;
+  --space-4: 16px;
   color-scheme: dark;
   --bg: #14161b;
   --panel: #1b1e24;
@@ -13,11 +18,29 @@
   --warn: #e5c07b;
   --danger: #ef6b73;
   --attention: #f0a04f;
-  font-family: "Segoe UI", system-ui, sans-serif;
+  --on-accent: #fff;
+  font-family: system-ui, -apple-system, "Segoe UI", Ubuntu, Cantarell, sans-serif;
   font-size: 13px;
   line-height: 1.4;
   color: var(--text);
   background: var(--bg);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f4f6;
+  --panel: #e9ebef;
+  --terminal-bg: #fbfbfc;
+  --border: #cfd3da;
+  --text: #1f2328;
+  --muted: #5f6672;
+  --hover: #dde1e7;
+  --selected: #cfd9ec;
+  --accent: #2f6fd6;
+  --ok: #2f8a3a;
+  --warn: #9a6a00;
+  --danger: #c4303a;
+  --attention: #c06300;
 }
 
 * {
@@ -58,13 +81,18 @@ button:disabled {
 button.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 button.danger {
   background: var(--danger);
   border-color: var(--danger);
-  color: #fff;
+  color: var(--on-accent);
+}
+
+button.primary:hover:not(:disabled),
+button.danger:hover:not(:disabled) {
+  filter: brightness(1.1);
 }
 
 input, select, textarea {
@@ -76,6 +104,8 @@ input, select, textarea {
 }
 
 input:focus,
+select:focus,
+textarea:focus,
 button:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
@@ -91,6 +121,29 @@ textarea { resize: vertical; }
 label.check { flex-direction: row; align-items: center; gap: 6px; font-size: 12px; color: var(--text); }
 label.check input { width: auto; }
 select:disabled, input:disabled { opacity: 0.6; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
-.dot.running { background: var(--ok); }
-.dot.stopping { background: var(--warn); }
+
+/* Status dots (see dotState): shape and colour both carry the state. */
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; border: 1.5px solid var(--muted); background: none; }
+.dot.running { background: var(--ok); border-color: var(--ok); }
+.dot.stopping { background: var(--warn); border-color: var(--warn); border-radius: 2px; }
+.dot.exited { background: var(--muted); }
+.dot.failed { background: var(--danger); border-color: var(--danger); border-radius: 1px; transform: rotate(45deg) scale(0.9); }
+
+/* Attention badge: solid for confirmed provider events, dashed outline for fallback signals. */
+.attention {
+  flex: none;
+  min-width: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  color: var(--bg);
+  background: var(--attention);
+  border: 1px solid var(--attention);
+  border-radius: 8px;
+}
+.attention.weak { color: var(--attention); background: none; border-style: dashed; }
+
+/* Modal dialogs: scroll inside when taller than the window. */
+dialog { max-height: calc(100vh - 32px); overflow: auto; }

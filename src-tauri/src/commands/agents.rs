@@ -2,6 +2,7 @@ use super::user_error;
 use crate::agents::SessionManager;
 use crate::agents::configuration::{AgentUpdate, NewAgent, StartMode};
 use crate::domain::{Agent, AppSettings, ProviderInfo, SessionInfo};
+use crate::platform::info::PlatformInfo;
 use tauri::State;
 
 #[tauri::command]
@@ -51,4 +52,8 @@ pub async fn set_settings(
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
     manager.set_settings(settings).map_err(user_error)
+}
+#[tauri::command]
+pub async fn get_platform_info() -> Result<PlatformInfo, String> {
+    Ok(crate::platform::info::platform_info())
 }

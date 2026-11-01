@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import FolderInput from "../../components/FolderInput.svelte";
   import FormDialog from "../../components/FormDialog.svelte";
   import { createWorkspace, updateWorkspace, type Workspace } from "../../services/projects";
   import { projectGit, createWorktree, importWorktree, type Repository } from "../../services/git";
   import { errorMessage } from "../../services/sessions";
+  import { settingsStore } from "../../state/settings.svelte";
   import { ui } from "../../state/ui.svelte";
   import { treeStore } from "../../state/tree.svelte";
 
@@ -93,8 +95,8 @@
     </select></label>
     <p class="hint">Imports a saved workspace; files stay in place. Already imported folders are refused.</p>
   {:else if kind === "plain"}
-    <label>Folder<input bind:value={path} placeholder="C:\src\scratch" required spellcheck="false" /></label>
-    {#if initial?.missing}<p class="error">This folder is missing. Enter its new location, or restore it.</p>{/if}
+    <FolderInput label="Folder" bind:value={path} placeholder={settingsStore.examplePath("scratch")} required />
+    {#if initial?.missing}<p class="error">This folder is missing. Choose its new location, or restore it.</p>{/if}
   {:else if initial}
     <label>Folder<input value={path} disabled /></label>
     <p class="hint">{initial.kind === "worktree" ? "Worktree folders are managed by Git. You can rename or regroup this workspace." : "The root workspace follows the project root; edit the project to change it."}</p>

@@ -1,4 +1,15 @@
-import type { Attention, SessionStatus } from "../../services/sessions";
+import type { Attention, SessionInfo, SessionStatus } from "../../services/sessions";
+
+/** Status dot classes: shape and colour differ, so they read without relying on colour alone. */
+export type DotState = "stopped" | "running" | "stopping" | "exited" | "failed";
+
+export function dotState(session: SessionInfo | undefined): DotState {
+  if (!session) return "stopped";
+  const { status } = session;
+  if (status.state !== "exited") return status.state;
+  if (status.stopped) return "stopped";
+  return status.code === 0 ? "exited" : "failed";
+}
 
 export function statusLabel(status: SessionStatus): string {
   switch (status.state) {

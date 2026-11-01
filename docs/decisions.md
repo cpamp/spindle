@@ -453,3 +453,91 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   `Activated` event needs the app running. Clicking a toast later from Notification Center routes
   through the AUMID: in dev that is PowerShell, and in an installed build the app relaunches
   (unverified).
+
+## Phase 6 (2026-10-31)
+
+### D41. Split view: one ordered list of panes; the focused pane is the selection
+- **Decision:** The main area holds 1–4 panes, arranged side by side (`columns`), stacked (`rows`)
+  or 2×2 (`grid`, four panes only). The toolbar offers six presets (1; 2 and 3 side by side or
+  stacked; 2×2). Panes have equal sizes. Each pane shows one agent or is empty. The **focused
+  pane's agent is "the selected agent"**: sidebar clicks put an agent into the focused pane, and
+  attention focus (D37/D39) is reported for that agent only. An agent can be in one pane at a
+  time: selecting an agent that another pane already shows focuses that pane instead. Closing
+  a pane never stops its agent. The layout (arrangement, pane contents, focused pane, last split
+  for the toggle) is saved in `localStorage` as `pane-layout`. The Phase 3 `selected-agent` key
+  only seeds the first layout. Panes whose agent is deleted become empty.
+- **Alternatives:** Resizable splitters; a binary split tree (any nesting); the same agent in two
+  panes; saving the layout in SQLite.
+- **Reason:** Spec §9 asks for 2–4 panes, horizontal or vertical, remembered. A flat list with
+  presets covers that with far less state than a split tree. One view per session matters because
+  a PTY has one size: two panes of different sizes would fight over it. The layout is a per-window
+  convenience like the selection and collapsed nodes (D30), so it lives in the same place. Panes are
+  keyed by a stable ID, so opening or closing one pane doesn't re-attach the others. Splitter dragging
+  is a known gap (report).
+
+### D42. Keyboard shortcuts: only chords a terminal gets nothing distinct from
+- **Decision:** One capture-phase `keydown` listener on the window handles a fixed set of chords
+  everywhere, including while a terminal has focus. Every other key goes to the terminal:
+  | Keys | Action |
+  |---|---|
+  | Ctrl+1 … Ctrl+9 | Show the Nth agent in sidebar order (collapsed nodes included; the tree expands to it) |
+  | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous agent |
+  | Ctrl+Shift+] / [ | Next / previous pane |
+  | Ctrl+Shift+S | Toggle split (single ↔ last split) |
+  | Ctrl+Shift+N | New agent in the selected workspace or the focused agent's workspace |
+  | Ctrl+Shift+E | Move focus to the sidebar |
+  | Ctrl+Shift+/ | Shortcut list (also the `?` toolbar button) |
+  Digits and letters are matched by physical key (`KeyboardEvent.code`), so the chords stay in place
+  on other layouts. Modal dialogs, context menus and the quit dialog disable them.
+- **How "terminal keystrokes win" is met:** checked against xterm.js 6's key encoder
+  (`Keyboard.ts`). For Ctrl+1, Ctrl+9, Ctrl+Shift+letter, Ctrl+Shift+[ ] / it sends **nothing**.
+  For Ctrl+3…8 it sends ESC, FS, GS, RS, US, DEL, and Ctrl+Tab sends HT. Those bytes come from Esc,
+  Ctrl+\, Ctrl+], Ctrl+^, Ctrl+_, Backspace and Tab, which stay with the terminal. So no input
+  that only one of these chords could produce is lost. Ctrl+C/V/letters, Ctrl+\ (SIGQUIT), Alt
+  chords and function keys are never taken.
+- **Alternatives:** App shortcuts only while no terminal is focused (the literal reading). A
+  terminal is focused almost all the time, so Ctrl+1..9 would almost never work, and the user
+  would need the mouse to leave it. Windows Terminal-style Ctrl+Alt+digits conflict with AltGr on
+  European layouts.
+- **Reason:** Spec §9 names Ctrl+1..9 and Ctrl+Tab as examples. This keeps them useful without
+  taking anything from the process. It matches D15 (Ctrl+Shift+C/V already belong to the app).
+
+### D43. Theme setting: dark (default) and light
+- **Decision:** Settings gain an `appearance` section (`theme`: `dark` | `light`, default dark).
+  It is stored as a D28 JSON section, so no migration is needed. An unknown value falls back to dark.
+  The page sets `data-theme` on the root element; CSS variables and the xterm.js palette both
+  switch live.
+- **Alternatives:** Follow the OS theme; dark only.
+- **Reason:** Spec §9 lists theme (dark default) under Settings, and no earlier phase delivered it.
+  Following the OS can be added later as a third value.
+
+### D44. Error-handling pass
+- **Decision:**
+  - One **error bar** at the top of the main area shows the last failed action, load failures and
+    quit failures, with a Dismiss button. It replaces the per-panel error text, which would have
+    repeated in every split pane.
+  - No more empty `catch` blocks for user-visible effects. Failed terminal input or resize, and
+    clipboard copy failures, show a dismissible line in that terminal. Attention-focus and
+    focus-refresh failures go to the error bar. A window `unhandledrejection`/`error` handler sends
+    anything missed to the error bar. Three swallowed failures remain, each commented: detaching a
+    view from a session that is already gone, an ack to a closed session, and WebGL being unavailable.
+  - **Startup:** a setup failure (e.g. an unreadable or newer-schema database, D24) used to `panic`
+    via `.expect` and was only visible in logs. It now shows a native error box with the message
+    and database path (Windows: `MessageBoxW`; elsewhere stderr) and exits with code 1.
+    `windows-sys` gains the `Win32_UI_WindowsAndMessaging` feature for it.
+  - A panic hook logs any panic (thread or command) through `tracing` with its location.
+- **Audit:** no `unwrap`/`expect`/indexing on command paths outside tests (searched). Locks recover
+  from poisoning. Resize sizes are clamped, scrollback reads are clamped, unknown session and agent
+  IDs return errors, and Git status field indexing is length-checked first.
+- **Reason:** Phase 6 scope: every command failure gives a readable message, with no silent
+  failures and no panics reachable from the UI.
+
+### D45. Native folder picker for folder fields
+- **Decision:** Folder fields (project root, existing-folder workspace, worktree base folder in
+  Settings) get a **Browse…** button that opens the OS folder picker through
+  `tauri-plugin-dialog` (`dialog:allow-open` only). The text field stays editable so paths can
+  still be typed or pasted. The worktree *destination* stays text-only: it must name a folder
+  that does not exist yet, which a folder picker cannot choose.
+- **Alternatives:** An HTML `<input type="file" webkitdirectory>` gives no real path in a
+  webview. A custom Rust command around `rfd` would duplicate what the official plugin does.
+- **Reason:** Typing full paths was error-prone; the official plugin is small and permission-scoped.

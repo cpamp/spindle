@@ -5,8 +5,9 @@
   import { ui, type MenuItem } from "../../state/ui.svelte";
   import { start, stop } from "../agents/actions";
   import { startOptions } from "../agents/start";
-  import { attentionLabel, statusLabel } from "../sessions/status";
+  import { attentionLabel, dotState, statusLabel } from "../sessions/status";
   import {
+    agentOrder,
     buildTree,
     plural,
     type AgentNode,
@@ -17,6 +18,17 @@
   } from "./tree";
 
   const projects = $derived(buildTree(treeStore.tree, sessionStore.sessions));
+  /** Position for the Ctrl+1..9 hint. */
+  const shortcutIndex = $derived(new Map(agentOrder(projects).map((id, i) => [id, i])));
+  /** Agents visible in a pane other than the focused one. */
+  const inOtherPane = $derived(
+    new Set(ui.layout.panes.filter((_, i) => i !== ui.layout.focused).flatMap((p) => (p.agentId ? [p.agentId] : []))),
+  );
+
+  function agentTitle(name: string, id: string): string {
+    const index = shortcutIndex.get(id);
+    return index !== undefined && index < 9 ? `${name} (Ctrl+${index + 1})` : name;
+  }
 
   function openMenu(event: MouseEvent, items: MenuItem[]) {
     event.preventDefault();
@@ -157,18 +169,18 @@
       <ul>
         {#each node.agents as agentNode (agentNode.agent.id)}
           {@const { agent, session, attention } = agentNode}
-          {@const state = session ? (session.status.state === "exited" && session.status.stopped ? "stopped" : session.status.state) : "stopped"}
           <li>
             <div
               class="row"
               class:selected={ui.selectedAgentId === agent.id}
+              class:shown={inOtherPane.has(agent.id)}
               style:--depth={depth + 1}
               oncontextmenu={(e) => openMenu(e, agentMenu(agentNode, node))}
               role="none"
             >
-              <button class="node" onclick={() => ui.select(agent.id)} aria-current={ui.selectedAgentId === agent.id}>
+              <button class="node" onclick={() => ui.select(agent.id)} aria-current={ui.selectedAgentId === agent.id} title={agentTitle(agent.name, agent.id)}>
                 <span class="chevron empty" aria-hidden="true">▸</span>
-                <span class="dot {state}" aria-hidden="true"></span>
+                <span class="dot {dotState(session)}" aria-hidden="true"></span>
                 <span class="label">{agent.name}</span>
                 {#if attention}
                   <span class="attention" class:weak={attention.strength !== "hook"} title={attentionLabel(attention)}>!</span>
@@ -179,6 +191,12 @@
               </button>
               {@render more(() => agentMenu(agentNode, node), agent.name)}
             </div>
+          </li>
+        {:else}
+          <li class="row placeholder" style:--depth={depth + 1}>
+            <span class="chevron empty" aria-hidden="true">▸</span>
+            No agents.
+            <button class="link" onclick={() => ui.open({ kind: "agent", workspaceId: workspace.id })}>New agent…</button>
           </li>
         {/each}
       </ul>
@@ -233,6 +251,12 @@
                   <ul>
                     {#each featureNode.workspaces as workspaceNode (workspaceNode.workspace.id)}
                       {@render workspaceRows(workspaceNode, 2)}
+                    {:else}
+                      <li class="row placeholder" style:--depth={2}>
+                        <span class="chevron empty" aria-hidden="true">▸</span>
+                        No workspaces.
+                        <button class="link" onclick={() => ui.open({ kind: "workspace", projectId: feature.projectId, featureId: feature.id })}>New workspace…</button>
+                      </li>
                     {/each}
                   </ul>
                 {/if}
@@ -241,6 +265,13 @@
             {#each node.workspaces as workspaceNode (workspaceNode.workspace.id)}
               {@render workspaceRows(workspaceNode, 1)}
             {/each}
+            {#if !hasChildren}
+              <li class="row placeholder" style:--depth={1}>
+                <span class="chevron empty" aria-hidden="true">▸</span>
+                No workspaces.
+                <button class="link" onclick={() => ui.open({ kind: "workspace", projectId: project.id, featureId: null })}>New workspace…</button>
+              </li>
+            {/if}
           </ul>
         {/if}
       </li>
@@ -298,6 +329,30 @@
   .row.selected {
     background: var(--selected);
   }
+  /* Visible in another split pane. */
+  .row.shown {
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .row.placeholder {
+    gap: var(--space-1);
+    padding-top: 2px;
+    padding-bottom: 2px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .row.placeholder:hover {
+    background: none;
+  }
+  .link {
+    padding: 0;
+    color: var(--accent);
+    background: none;
+    border: 0;
+  }
+  .link:hover:not(:disabled) {
+    background: none;
+    text-decoration: underline;
+  }
   .node {
     display: flex;
     flex: 1;
@@ -330,8 +385,11 @@
   .chevron {
     flex: none;
     width: 12px;
+    /* Fixed box: a fallback font's glyph metrics must not change the row height. */
+    height: 14px;
+    overflow: hidden;
     font-size: 13px;
-    line-height: 1;
+    line-height: 14px;
     text-align: center;
     color: var(--muted);
     transition: transform 80ms;
@@ -372,24 +430,6 @@
     color: var(--bg);
     background: var(--ok);
     border-radius: 8px;
-  }
-  .attention {
-    flex: none;
-    min-width: 16px;
-    padding: 0 4px;
-    font-size: 10px;
-    font-weight: 700;
-    line-height: 14px;
-    text-align: center;
-    color: var(--bg);
-    background: var(--attention);
-    border: 1px solid var(--attention);
-    border-radius: 8px;
-  }
-  .attention.weak {
-    color: var(--attention);
-    background: none;
-    border-style: dashed;
   }
   .status.needs {
     color: var(--attention);

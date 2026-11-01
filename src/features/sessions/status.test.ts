@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { attentionLabel, statusLabel } from "./status";
+import type { SessionInfo, SessionStatus } from "../../services/sessions";
+import { attentionLabel, dotState, statusLabel } from "./status";
 
 describe("statusLabel", () => {
   it("labels each state", () => {
@@ -23,5 +24,18 @@ describe("attentionLabel", () => {
     expect(at("input")).toBe("waiting for input");
     expect(at("bell")).toBe("rang the bell — may need attention");
     expect(at("quiet")).toBe("went quiet — may be waiting");
+  });
+});
+
+describe("dotState", () => {
+  const with_ = (status: SessionStatus) => ({ status }) as SessionInfo;
+  it("separates clean exits from failures and user stops", () => {
+    expect(dotState(undefined)).toBe("stopped");
+    expect(dotState(with_({ state: "running" }))).toBe("running");
+    expect(dotState(with_({ state: "stopping" }))).toBe("stopping");
+    expect(dotState(with_({ state: "exited", code: 0, stopped: false }))).toBe("exited");
+    expect(dotState(with_({ state: "exited", code: 2, stopped: false }))).toBe("failed");
+    expect(dotState(with_({ state: "exited", code: null, stopped: false }))).toBe("failed");
+    expect(dotState(with_({ state: "exited", code: 1, stopped: true }))).toBe("stopped");
   });
 });

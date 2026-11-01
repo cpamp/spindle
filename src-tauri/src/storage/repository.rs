@@ -4,8 +4,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{StorageError, Store};
 use crate::domain::{
-    Agent, AppSettings, Feature, NotificationSettings, Project, ProviderId, ProviderSettings,
-    TerminalSettings, Tree, Workspace, WorkspaceKind,
+    Agent, AppSettings, AppearanceSettings, Feature, NotificationSettings, Project, ProviderId,
+    ProviderSettings, TerminalSettings, Tree, Workspace, WorkspaceKind,
 };
 
 type Result<T> = std::result::Result<T, StorageError>;
@@ -19,6 +19,7 @@ const AGENT_COLUMNS: &str = "id, name, provider, workspace_id, executable, extra
 const PROVIDER_PATHS_KEY: &str = "provider_paths";
 const TERMINAL_KEY: &str = "terminal";
 const NOTIFICATIONS_KEY: &str = "notifications";
+const APPEARANCE_KEY: &str = "appearance";
 
 fn project_row(row: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -383,6 +384,7 @@ impl Store {
             provider_paths: read_setting::<ProviderSettings>(&conn, PROVIDER_PATHS_KEY)?,
             terminal: read_setting::<TerminalSettings>(&conn, TERMINAL_KEY)?,
             notifications: read_setting::<NotificationSettings>(&conn, NOTIFICATIONS_KEY)?,
+            appearance: read_setting::<AppearanceSettings>(&conn, APPEARANCE_KEY)?,
         })
     }
 
@@ -394,6 +396,7 @@ impl Store {
             (PROVIDER_PATHS_KEY, json(&settings.provider_paths)),
             (TERMINAL_KEY, json(&settings.terminal)),
             (NOTIFICATIONS_KEY, json(&settings.notifications)),
+            (APPEARANCE_KEY, json(&settings.appearance)),
         ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -651,11 +654,33 @@ mod tests {
                 bell: false,
                 quiet_seconds: 0,
             },
+            appearance: AppearanceSettings {
+                theme: crate::domain::Theme::Light,
+            },
         };
         store.set_settings(&settings).unwrap();
         assert_eq!(store.settings().unwrap(), settings);
         store.set_settings(&AppSettings::default()).unwrap();
         assert_eq!(store.settings().unwrap(), AppSettings::default());
+    }
+
+    #[test]
+    fn unknown_theme_falls_back_to_dark() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .conn()
+            .execute_batch(
+                "INSERT INTO settings VALUES ('appearance', '{\"theme\": \"solarized\"}');",
+            )
+            .unwrap();
+        assert_eq!(
+            store.settings().unwrap().appearance,
+            AppearanceSettings::default()
+        );
+        assert_eq!(
+            AppearanceSettings::default().theme,
+            crate::domain::Theme::Dark
+        );
     }
 
     #[test]

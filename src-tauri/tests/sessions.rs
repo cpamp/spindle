@@ -397,6 +397,153 @@ fn flooding_session_does_not_starve_others() {
     manager.shutdown();
 }
 
+/// Counts bytes and keeps only a short tail, so a multi-megabyte flood stays cheap to search.
+#[derive(Default)]
+struct TailSink {
+    state: Mutex<TailState>,
+}
+
+#[derive(Default)]
+struct TailState {
+    end: u64,
+    received: u64,
+    tail: Vec<u8>,
+    found: Option<Instant>,
+    needle: Vec<u8>,
+}
+
+impl OutputSink for TailSink {
+    fn send(&self, f: Vec<u8>) -> bool {
+        let offset = u64::from_le_bytes(f[1..frame::HEADER_LEN].try_into().unwrap());
+        let mut s = self.state.lock().unwrap();
+        if f[0] == frame::KIND_DATA {
+            let data = &f[frame::HEADER_LEN..];
+            s.end = offset + data.len() as u64;
+            s.received += data.len() as u64;
+            s.tail.extend_from_slice(data);
+            if s.found.is_none()
+                && !s.needle.is_empty()
+                && s.tail.windows(s.needle.len()).any(|w| w == s.needle)
+            {
+                s.found = Some(Instant::now());
+            }
+            let keep = s.tail.len().saturating_sub(256);
+            s.tail.drain(..keep);
+        }
+        true
+    }
+}
+
+/// Exit criterion for Phase 6: four agents in a 2×2 split, all flooding, all stay responsive.
+/// Each session runs a large output flood in the background while its shell answers a command;
+/// four views (one per pane) acknowledge output the way xterm.js does.
+#[test]
+fn four_flooding_sessions_with_views_stay_responsive() {
+    const PANES: usize = 4;
+    let manager = manager();
+    let (program, args) = shell();
+    let ids: Vec<SessionId> = (0..PANES)
+        .map(|_| start(&manager, program, &args))
+        .collect();
+    let sinks: Vec<Arc<TailSink>> = (0..PANES).map(|_| Arc::default()).collect();
+    let subscribers: Vec<u64> = ids
+        .iter()
+        .zip(&sinks)
+        .map(|(&id, sink)| manager.attach(id, sink.clone()).unwrap().subscriber)
+        .collect();
+
+    // Views ack continuously, like four xterm.js instances in the same window.
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ackers: Vec<_> = (0..PANES)
+        .map(|i| {
+            let (manager, sink, done) = (manager.clone(), sinks[i].clone(), done.clone());
+            let (id, subscriber) = (ids[i], subscribers[i]);
+            std::thread::spawn(move || {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    let end = sink.state.lock().unwrap().end;
+                    let _ = manager.ack(id, subscriber, end);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            })
+        })
+        .collect();
+
+    for (i, &id) in ids.iter().enumerate() {
+        let flood = if cfg!(windows) {
+            format!(
+                "start /b powershell.exe -NoProfile -Command \"foreach ($i in 1..400000) {{ [Console]::Out.WriteLine('flood-{i} line') }}\"\r"
+            )
+        } else {
+            format!("yes 'flood-{i} line' | head -n 4000000 &\r")
+        };
+        manager.write(id, flood.into_bytes()).unwrap();
+    }
+    // Wait until every pane is receiving its flood.
+    let deadline = Instant::now() + TIMEOUT;
+    while sinks
+        .iter()
+        .any(|s| s.state.lock().unwrap().received < 1024 * 1024)
+    {
+        assert!(Instant::now() < deadline, "floods didn't start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // The typed text differs from the output (`^` / `printf` formats are consumed), so the
+    // terminal's echo of the command line can't satisfy the check.
+    let started = Instant::now();
+    for (i, &id) in ids.iter().enumerate() {
+        sinks[i].state.lock().unwrap().needle = format!("answer-{i}-ok").into_bytes();
+        let line = if cfg!(windows) {
+            format!("echo answer-{i}^-ok\r")
+        } else {
+            format!("printf 'answer-%s-%s\\n' {i} ok\r")
+        };
+        manager.write(id, line.into_bytes()).unwrap();
+    }
+    let deadline = started + Duration::from_secs(10);
+    loop {
+        let pending: Vec<usize> = (0..PANES)
+            .filter(|&i| sinks[i].state.lock().unwrap().found.is_none())
+            .collect();
+        if pending.is_empty() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "panes {pending:?} didn't answer within 10 s during the flood"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let received_at_answer: Vec<u64> = sinks
+        .iter()
+        .map(|s| s.state.lock().unwrap().received)
+        .collect();
+    for (i, sink) in sinks.iter().enumerate() {
+        let latency = sink.state.lock().unwrap().found.unwrap() - started;
+        eprintln!("pane {i}: answered after {latency:?}");
+        assert!(
+            latency < Duration::from_secs(3),
+            "pane {i} took {latency:?}"
+        );
+    }
+    // The floods were still going when the panes answered.
+    std::thread::sleep(Duration::from_millis(300));
+    for (i, sink) in sinks.iter().enumerate() {
+        let now = sink.state.lock().unwrap().received;
+        eprintln!("pane {i}: {} MiB received", now / (1024 * 1024));
+        assert!(
+            now > received_at_answer[i],
+            "pane {i}'s flood had already stopped"
+        );
+    }
+
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    for a in ackers {
+        a.join().unwrap();
+    }
+    manager.shutdown();
+}
+
 #[cfg(windows)]
 mod windows {
     use super::*;

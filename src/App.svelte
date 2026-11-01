@@ -4,7 +4,11 @@
   import ContextMenu from "./components/ContextMenu.svelte";
   import QuitDialog from "./components/QuitDialog.svelte";
   import AgentDialog from "./features/agents/AgentDialog.svelte";
-  import AgentPanel from "./features/agents/AgentPanel.svelte";
+  import LayoutBar from "./features/layout/LayoutBar.svelte";
+  import PaneGrid from "./features/layout/PaneGrid.svelte";
+  import { agentOrder, buildTree } from "./features/projects/tree";
+  import { matchShortcut, stepAgent, type ShortcutAction } from "./features/shortcuts/shortcuts";
+  import ShortcutsDialog from "./features/shortcuts/ShortcutsDialog.svelte";
   import DeleteDialog from "./features/projects/DeleteDialog.svelte";
   import FeatureDialog from "./features/projects/FeatureDialog.svelte";
   import ProjectDialog from "./features/projects/ProjectDialog.svelte";
@@ -29,15 +33,28 @@
 
   const liveSessions = $derived(sessionStore.sessions.filter(isLive));
   const selected = $derived(treeStore.tree.agents.find((a) => a.id === ui.selectedAgentId));
-
-  const selectedWorkspace = $derived(treeStore.tree.workspaces.find((w) => w.id === (selected?.workspaceId ?? ui.selectedWorkspaceId)));
+  /** The Git panel follows a clicked workspace, else the focused pane's agent. */
+  const selectedWorkspace = $derived(treeStore.tree.workspaces.find((w) => w.id === (ui.selectedWorkspaceId ?? selected?.workspaceId)));
+  /** Sidebar order, for Ctrl+1..9 and Ctrl+Tab. */
+  const order = $derived(agentOrder(buildTree(treeStore.tree, [])));
 
   // The backend flags only agents the user isn't looking at, and clears one when it is focused.
   $effect(() => {
-    void setAttentionFocus(windowFocused, ui.selectedAgentId).catch(() => {});
+    setAttentionFocus(windowFocused, ui.selectedAgentId).catch((e) => {
+      ui.error = `Couldn't update attention focus: ${errorMessage(e)}`;
+    });
   });
 
-  /** A notification was clicked: show and select its agent. */
+  // Panes showing an agent that was deleted (here or with its workspace/project) become empty.
+  $effect(() => {
+    if (treeStore.loaded) ui.forgetMissingAgents(new Set(treeStore.tree.agents.map((a) => a.id)));
+  });
+
+  $effect(() => {
+    document.documentElement.dataset.theme = settingsStore.settings.appearance.theme;
+  });
+
+  /** Shows an agent in a pane and expands the sidebar down to it (shortcuts, notification clicks). */
   function revealAgent(agentId: string) {
     const agent = treeStore.tree.agents.find((a) => a.id === agentId);
     const workspace = treeStore.tree.workspaces.find((w) => w.id === agent?.workspaceId);
@@ -45,6 +62,56 @@
     ui.reveal([workspace.projectId, workspace.featureId, workspace.id]);
     ui.select(agent.id);
     windowFocused = document.hasFocus() || windowFocused;
+  }
+
+  function runShortcut(action: ShortcutAction) {
+    switch (action.kind) {
+      case "agent": {
+        const id = order[action.index];
+        if (id) revealAgent(id);
+        break;
+      }
+      case "cycle-agent": {
+        const id = stepAgent(order, ui.selectedAgentId, action.delta);
+        if (id) revealAgent(id);
+        break;
+      }
+      case "cycle-pane":
+        ui.cyclePane(action.delta);
+        break;
+      case "toggle-split":
+        ui.toggleSplit();
+        break;
+      case "new-agent": {
+        const workspaces = treeStore.tree.workspaces;
+        const workspaceId = selectedWorkspace?.id ?? (workspaces.length === 1 ? workspaces[0]?.id : undefined);
+        if (workspaceId) ui.open({ kind: "agent", workspaceId });
+        else ui.error = "Select a workspace (or one of its agents) first, then press Ctrl+Shift+N again.";
+        break;
+      }
+      case "focus-sidebar": {
+        const nav = document.querySelector<HTMLElement>("nav[aria-label='Projects']");
+        nav?.querySelector<HTMLElement>(".row.selected .node, .node, button")?.focus();
+        break;
+      }
+      case "help":
+        ui.open({ kind: "shortcuts" });
+        break;
+    }
+  }
+
+  /**
+   * Capture phase, so shortcuts are seen before xterm.js. Only the chords in `matchShortcut` are
+   * taken; every other key reaches the focused terminal untouched.
+   */
+  function onKeydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing) return;
+    const action = matchShortcut(event);
+    // Open dialogs, menus and the quit confirmation own the keyboard.
+    if (!action || ui.dialog || ui.menu || confirmingQuit) return;
+    event.preventDefault();
+    event.stopPropagation();
+    runShortcut(action);
   }
 
   onMount(() => {
@@ -57,8 +124,18 @@
     sessionStore.init().catch(fail);
     settingsStore.load().catch(fail);
     // Re-check workspace folders when the user comes back (they may have restored one).
-    const refresh = () => void treeStore.refresh().catch(() => {});
+    const refresh = () => void ui.run(() => treeStore.refresh());
     window.addEventListener("focus", refresh);
+    window.addEventListener("keydown", onKeydown, { capture: true });
+    // Last line of defence: no failure disappears without a message.
+    const unhandled = (event: PromiseRejectionEvent) => {
+      ui.error = errorMessage(event.reason);
+    };
+    const uncaught = (event: ErrorEvent) => {
+      ui.error = `Unexpected error: ${event.message}`;
+    };
+    window.addEventListener("unhandledrejection", unhandled);
+    window.addEventListener("error", uncaught);
     // Confirm before quitting while sessions run (Spec §5). If this page isn't running, the
     // window simply closes and the backend still stops every session on exit.
     const unlisten = getCurrentWindow().onCloseRequested((event) => {
@@ -68,6 +145,9 @@
     });
     return () => {
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("keydown", onKeydown, { capture: true });
+      window.removeEventListener("unhandledrejection", unhandled);
+      window.removeEventListener("error", uncaught);
       void unlisten.then((f) => f());
       void unlistenFocus.then((f) => f());
       void unlistenActivate.then((f) => f());
@@ -89,25 +169,26 @@
 <div class="app">
   <aside>
     <Sidebar />
-    {#if loadError}<p class="error" role="alert">Couldn't load saved data: {loadError}</p>{/if}
-    {#if quitError}<p class="error" role="alert">{quitError}</p>{/if}
-    {#if ui.error && !selected}
-      <p class="error" role="alert">{ui.error} <button onclick={() => (ui.error = null)}>Dismiss</button></p>
-    {/if}
   </aside>
   <main>
+    <LayoutBar />
+    {#if loadError || quitError || ui.error}
+      <div class="error-bar" role="alert">
+        <span>
+          {#if loadError}Couldn't load saved data: {loadError}{:else}{quitError ?? ui.error}{/if}
+        </span>
+        <button
+          class="dismiss"
+          aria-label="Dismiss"
+          onclick={() => {
+            loadError = null;
+            quitError = null;
+            ui.error = null;
+          }}>×</button>
+      </div>
+    {/if}
     <div class="agent-area">
-      {#if selected}
-        {#key selected.id}
-          <AgentPanel agent={selected} />
-        {/key}
-      {:else}
-        <div class="placeholder">
-          {treeStore.tree.agents.length > 0
-            ? "Select an agent."
-            : "Create a project, then add an agent to a workspace (right-click a workspace)."}
-        </div>
-      {/if}
+      <PaneGrid />
     </div>
     {#if selectedWorkspace}
       {#key selectedWorkspace}<GitPanel workspace={selectedWorkspace} />{/key}
@@ -129,6 +210,7 @@
     {:else if d.kind === "remove-worktree"}<RemoveWorktreeDialog workspace={d.workspace} />
     {:else if d.kind === "prune-worktrees"}<PruneDialog projectId={d.projectId} paths={d.paths} />
     {:else if d.kind === "settings"}<SettingsDialog />
+    {:else if d.kind === "shortcuts"}<ShortcutsDialog />
     {/if}
   {/key}
 {/if}
@@ -156,9 +238,6 @@
     background: var(--panel);
     border-right: 1px solid var(--border);
   }
-  aside .error {
-    padding: 6px 12px;
-  }
   main {
     display: flex;
     flex-direction: column;
@@ -166,11 +245,25 @@
     min-height: 0;
   }
   .agent-area { flex: 1; min-height: 0; }
-  .placeholder {
-    display: grid;
-    place-items: center;
-    height: 100%;
-    color: var(--muted);
-    background: var(--terminal-bg);
+  .error-bar {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+    color: var(--danger);
+    background: var(--panel);
+    border-bottom: 1px solid var(--danger);
+  }
+  .error-bar span {
+    flex: 1;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .dismiss {
+    flex: none;
+    padding: 0 var(--space-2);
+    background: none;
+    border: 0;
   }
 </style>

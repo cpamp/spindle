@@ -22,12 +22,33 @@
   import { OutputStream } from "./stream";
   import { terminalTheme } from "./theme";
 
-  let { sessionId }: { sessionId: number } = $props();
+  /** `active`: this is the focused pane, so it takes keyboard focus. */
+  let { sessionId, active = true }: { sessionId: number; active?: boolean } = $props();
 
   let container: HTMLDivElement;
   let attachError = $state<string | null>(null);
+  /** Input, resize or clipboard failures; shown instead of being dropped silently. */
+  let ioError = $state<string | null>(null);
+  let ready = $state(false);
   let current: Terminal | undefined;
   const fit = new FitAddon();
+
+  const ioFailed = (what: string) => (error: unknown) => {
+    ioError = `${what}: ${errorMessage(error)}`;
+  };
+  const ioOk = () => {
+    if (ioError) ioError = null;
+  };
+
+  // The focused pane's terminal gets keyboard focus (on selection, pane switch, shortcut).
+  $effect(() => {
+    if (active && ready) current?.focus();
+  });
+
+  $effect(() => {
+    const theme = terminalTheme(settingsStore.settings.appearance.theme);
+    if (ready && current) current.options.theme = theme;
+  });
 
   // Font settings apply live; refitting resizes the PTY to the new cell size.
   $effect(() => {
@@ -48,7 +69,7 @@
       fontFamily,
       fontSize,
       scrollback: 10_000,
-      theme: terminalTheme,
+      theme: terminalTheme(settingsStore.settings.appearance.theme),
     });
     current = term;
     term.loadAddon(fit);
@@ -75,14 +96,14 @@
     // stale; only forward input once replay has been parsed.
     const inputs = [
       term.onData((data) => {
-        if (!stream.replaying) void writeInput(id, data).catch(() => {});
+        if (!stream.replaying) writeInput(id, data).then(ioOk, ioFailed("Input wasn't delivered"));
       }),
       term.onBinary((data) => {
         if (!stream.replaying) {
-          void writeInputBytes(id, Array.from(data, (c) => c.charCodeAt(0))).catch(() => {});
+          writeInputBytes(id, Array.from(data, (c) => c.charCodeAt(0))).then(ioOk, ioFailed("Input wasn't delivered"));
         }
       }),
-      term.onResize(({ cols, rows }) => void resizeSession(id, cols, rows).catch(() => {})),
+      term.onResize(({ cols, rows }) => resizeSession(id, cols, rows).then(ioOk, ioFailed("Couldn't resize the terminal"))),
     ];
 
     term.attachCustomKeyEventHandler((event) => {
@@ -91,7 +112,7 @@
       // Ctrl+C copies when there is a selection (otherwise it is sent as an interrupt).
       if (key === "c" && (event.shiftKey || term.hasSelection())) {
         if (term.hasSelection()) {
-          void navigator.clipboard.writeText(term.getSelection()).catch(() => {});
+          navigator.clipboard.writeText(term.getSelection()).catch(ioFailed("Couldn't copy to the clipboard"));
           term.clearSelection();
         }
         return false;
@@ -116,6 +137,7 @@
         await resizeSession(id, term.cols, term.rows);
         const info = await attachSession(id, channel);
         if (disposed) {
+          // Unmounted while attaching; the session may already be gone, which is fine.
           void detachSession(id, info.subscriber).catch(() => {});
           return;
         }
@@ -126,14 +148,16 @@
       }
     })();
 
-    term.focus();
+    ready = true;
 
     return () => {
       disposed = true;
+      ready = false;
       stream.dispose();
       observer.disconnect();
       cancelAnimationFrame(frame);
       inputs.forEach((d) => d.dispose());
+      // Detaching from a session that has since been closed fails harmlessly.
       if (subscriber !== null) void detachSession(id, subscriber).catch(() => {});
       current = undefined;
       term.dispose();
@@ -143,7 +167,12 @@
 
 <div class="terminal-view">
   {#if attachError}
-    <div class="attach-error" role="alert">Couldn't attach to this session: {attachError}</div>
+    <div class="io-error" role="alert">Couldn't attach to this session: {attachError}</div>
+  {:else if ioError}
+    <div class="io-error" role="alert">
+      {ioError}
+      <button class="dismiss" aria-label="Dismiss" onclick={() => (ioError = null)}>×</button>
+    </div>
   {/if}
   <div class="terminal-host" bind:this={container}></div>
 </div>
@@ -160,11 +189,23 @@
   .terminal-host {
     flex: 1;
     min-height: 0;
-    padding: 4px 0 0 6px;
+    padding: var(--space-1) 0 0 var(--space-2);
   }
-  .attach-error {
-    padding: 6px 10px;
+  .io-error {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-3);
+    font-size: 12px;
     color: var(--danger);
+    background: var(--panel);
     border-bottom: 1px solid var(--border);
+  }
+  .dismiss {
+    margin-left: auto;
+    padding: 0 var(--space-2);
+    background: none;
+    border: 0;
   }
 </style>

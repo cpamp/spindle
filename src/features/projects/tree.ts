@@ -89,6 +89,12 @@ export function buildTree(tree: Tree, sessions: SessionInfo[]): ProjectNode[] {
   });
 }
 
+/** Agents in sidebar order (what Ctrl+1..9 and Ctrl+Tab step through), collapsed nodes included. */
+export function agentOrder(projects: ProjectNode[]): string[] {
+  const ids = (workspaces: WorkspaceNode[]) => workspaces.flatMap((w) => w.agents.map((a) => a.agent.id));
+  return projects.flatMap((p) => [...p.features.flatMap((f) => ids(f.workspaces)), ...ids(p.workspaces)]);
+}
+
 export function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }

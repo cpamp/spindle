@@ -210,8 +210,7 @@ pub struct TerminalSettings {
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
-            font_family: r#""Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace"#
-                .into(),
+            font_family: crate::platform::info::DEFAULT_TERMINAL_FONT.into(),
             font_size: 13,
         }
     }
@@ -242,6 +241,21 @@ impl Default for NotificationSettings {
     }
 }
 
+/// UI colour scheme (Spec §9: dark by default).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppearanceSettings {
+    pub theme: Theme,
+}
+
 impl NotificationSettings {
     pub const MAX_QUIET_SECONDS: u32 = 3600;
 
@@ -257,6 +271,7 @@ pub struct AppSettings {
     pub provider_paths: ProviderSettings,
     pub terminal: TerminalSettings,
     pub notifications: NotificationSettings,
+    pub appearance: AppearanceSettings,
 }
 
 /// What the UI needs to know about a provider without hard-coding it.

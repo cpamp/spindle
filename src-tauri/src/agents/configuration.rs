@@ -283,6 +283,7 @@ impl SessionManager {
                 font_size: settings.terminal.font_size,
             },
             notifications: settings.notifications,
+            appearance: settings.appearance,
         };
         self.inner.store.set_settings(&settings)?;
         Ok(settings)

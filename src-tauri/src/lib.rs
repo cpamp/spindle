@@ -60,14 +60,26 @@ fn activate_agent(app: &AppHandle, agent_id: &str) {
     }
 }
 
+/// A panic on a worker thread or inside a command must not vanish silently; it is logged with
+/// its location. Sessions and commands are isolated, so the rest of the app keeps running.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(panic = %info, "internal error");
+        default(info);
+    }));
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    log_panics();
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = match std::env::var_os(DATA_DIR_VAR) {
                 Some(dir) => dir.into(),
@@ -75,7 +87,8 @@ pub fn run() {
             };
             let path = dir.join(DATABASE_FILE);
             tracing::info!(path = %path.display(), "opening settings database");
-            let store = Store::open(&path)?;
+            let store = Store::open(&path)
+                .map_err(|e| format!("{e}\nDatabase file: {}", path.display()))?;
             let events = Box::new(TauriEvents(app.handle().clone()));
             let manager = SessionManager::new(ProviderRegistry::builtin(), store, events);
             // Without hooks, agents still get the fallback signals (D38).
@@ -109,6 +122,7 @@ pub fn run() {
             commands::agents::remove_agent,
             commands::agents::get_settings,
             commands::agents::set_settings,
+            commands::agents::get_platform_info,
             commands::git::project_git,
             commands::git::workspace_git,
             commands::git::create_worktree,
@@ -138,8 +152,16 @@ pub fn run() {
             commands::sessions::set_attention_focus,
             commands::sessions::quit_app,
         ])
-        .build(tauri::generate_context!())
-        .expect("failed to build the Tauri application");
+        .build(tauri::generate_context!());
+    // Setup failures (e.g. an unreadable database, decisions D24) end here. Release builds have
+    // no console, so tell the user instead of panicking into the void.
+    let app = match app {
+        Ok(app) => app,
+        Err(e) => {
+            platform::dialog::show_fatal_error("Agent Organizer couldn't start", &e.to_string());
+            std::process::exit(1);
+        }
+    };
 
     app.run(|app, event| {
         if let RunEvent::Exit = event {
