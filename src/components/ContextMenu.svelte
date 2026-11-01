@@ -99,8 +99,17 @@
     background: var(--selected);
     outline: none;
   }
+  /* Override the global button.danger fill from app.css; menu items only tint the text. */
   button.danger {
     color: var(--danger);
+    background: none;
+    border-color: transparent;
+    filter: none;
+  }
+  button.danger:hover:not(:disabled),
+  button.danger:focus-visible {
+    background: var(--selected);
+    filter: none;
   }
   hr {
     margin: 4px 2px;
