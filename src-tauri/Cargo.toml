@@ -29,10 +29,15 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_IO",
     "Win32_System_JobObjects",
+    "Win32_System_Pipes",
     "Win32_System_Threading",
 ] }
+# Toasts with click activation; tauri-plugin-notification has no desktop click callback (D40).
+tauri-winrt-notification = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

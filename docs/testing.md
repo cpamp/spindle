@@ -237,3 +237,169 @@ a human visual acceptance pass.
 | Resume restores a real conversation (Claude, Codex) | Needs an authenticated conversation, i.e. sending a prompt on the user's account. Not done without permission. Resume argument building and the stored-ID flow are tested. | Claude agent → New session → send a short prompt → `/exit` → Resume: the earlier exchange is shown. Codex: start, prompt, quit, then copy that conversation's ID from Codex (where Codex displays it was not verified; `codex resume` lists sessions) into Edit agent → Session ID → Resume. |
 | Database open failure UX in a release build | Release builds have no console; the error is only logged (D24). | Start with a read-only or newer-schema database. |
 | Keyboard-only use of context menus (context-menu key) | Implemented, not driven by the harness. | Focus a tree row, press the context-menu key, use arrows/Enter/Escape. |
+
+## Phase 4 verification — 2026-10-31
+
+Git 2.43.0 on WSL; Windows Git version and UI results are recorded below. Agent lifecycle checks
+use the existing custom-command provider (`sh` on WSL, `cmd.exe /d /q` on Windows), with real PTYs
+and real temporary repositories. No Claude/Codex flags changed and no model prompts were sent;
+provider CLI versions were not re-tested in this phase (last checked in Phase 3 above).
+
+### Automated checks
+
+- Frontend: `npm run check`, `npm run lint`, `npm test` (30 tests), `npm run build`.
+- Rust: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
+- Windows equivalents run via `scripts/win.sh` in the existing Windows checkout.
+- Parser fixtures: captured Git 2.43.0 NUL-delimited porcelain, stored as escaped text under
+  `src-tauri/src/git/fixtures/`, plus conflict, ignored, detached/unborn and newline/tab cases.
+- Eight real-repository integration tests in `src-tauri/tests/git_worktrees.rs` cover:
+  - new branch + existing branch; optional feature; configurable/default/explicit destinations;
+    spaces in paths and slashes in branches; listing, import, duplicate refusal, persistence;
+  - real status: modified, renamed and Unicode untracked files; diverged upstream ahead/behind;
+    detached HEAD; ignored-file removal protection;
+  - running-agent refusal even through another project's alias of the same folder; shell writes
+    visible in status; stop, confirm, then remove;
+  - changed-preview refusal, dirty confirmation, deletion of saved agents only after Git succeeds;
+  - external deletion, no automatic prune, explicit reviewed prune, saved missing records kept;
+  - merged-only branch deletion by default; unmerged branch kept with warning or deleted with
+    separate consent; main/locked trees, invalid refs and existing destinations protected;
+  - slug collisions refused without overwriting files.
+
+### Manual Windows checklist
+
+Use a disposable repository with one commit and a local branch not currently checked out.
+
+1. Create a project rooted in a path containing spaces. Add a feature, then New workspace →
+   Create Git worktree → new branch `feature/phase4`; leave destination blank. Check the sibling
+   `<repo>.worktrees/branch-feature-phase4` folder, feature grouping and current branch in the panel.
+2. Create another worktree using an existing local branch. Verify checked-out branches are disabled.
+   Try a bad branch name and an existing destination: files should remain intact and errors appear.
+3. Forget that workspace (files remain), then import it from New workspace → Import existing Git
+   worktree. Try importing it twice; the duplicate must be refused. Check non-Git project modes
+   disable Create/Import while normal folder workspaces still work.
+4. Add a custom `cmd.exe` agent to a worktree and start it. Type
+   `echo changed>tracked.txt` and `echo new>"untracked file.txt"`. Refresh Git: both appear. Edit
+   a file outside the app, switch back, and verify focus refresh. No periodic refresh should run.
+5. Remove worktree while its agent runs: refusal. Stop it and open removal again: verify the dirty
+   warning lists the tracked and untracked files. Cancel; files must remain. Submit without checking
+   confirmation; removal must not proceed. Check consent and remove: folder, saved workspace and
+   its agents disappear. The branch remains unless its deletion was explicitly selected.
+6. For a branch with unmerged commits, select branch deletion without the extra consent: the
+   worktree is removed, but the branch remains with a warning. Recreate a worktree from it and
+   repeat with unmerged-branch consent: branch deletion succeeds.
+7. Delete another worktree outside the app. Return to the app: missing flag and stale-worktree
+   review are offered. Cancel pruning and verify Git still lists it. Confirm pruning: only stale
+   unlocked registrations disappear; saved workspaces/agents remain missing; branches remain.
+8. Set a worktree base path in Settings, restart, create another tree, and verify the setting is
+   used. Try a locked worktree: the app must refuse disk removal and must not silently unlock it.
+
+Automated UI execution and remaining limitations are recorded in the Phase 4 report.
+
+### Results and actual Windows UI run
+
+All checks above passed on WSL and Windows. Final counts: 58 WSL / 59 Windows Rust unit tests,
+9 agent/persistence integration tests, 8 Git/worktree integration tests, 9 WSL / 13 Windows
+terminal/process integration tests, and 30 frontend tests. Windows retains the two existing opt-in
+ignored tests. After the final Git read/removal coordination change, Rust lint and the eight Git
+integration tests were rerun on both platforms; Windows unit tests and the debug build also passed.
+
+Windows Git: **2.51.0.windows.1**. An ad hoc Node/CDP driver (outside the repository) exercised the
+real debug app with a throwaway SQLite data directory and Git repo; no mocked Tauri commands:
+
+- Created project → feature → new worktree `feature/ui-slash` from dialogs. Both repo and parent
+  temporary paths contained spaces. Added `cmd.exe /d /q` through the agent dialog, started it,
+  and typed tracked/untracked file writes through xterm's browser input events.
+- Git panel displayed the branch and changed files. Removal while running showed the backend
+  refusal. After Stop, the dialog showed both filenames and the explicit uncommitted-changes
+  warning. Submit without consent and Cancel preserved the directory. Consent + Remove deleted
+  the folder and saved workspace/agent. Screenshot inspected.
+- Created from `feature/existing`, forgot the saved workspace (folder stayed), and imported it
+  through the existing-worktree selector. Deleted that folder outside the app, dispatched window
+  focus, observed missing/stale detection, then confirmed prune. Git kept only the main worktree;
+  the saved imported workspace remained missing.
+- Final driver exited successfully. Temporary artifacts were under
+  `C:\Users\cpamp\AppData\Local\Temp\ao phase4 UI UdY2Ec`; screenshot `dirty-warning.png`.
+  The test app and its Vite server were stopped. Earlier driver attempts were corrected for
+  terminal-attachment timing and a transient Windows cwd handle during external deletion.
+  That handle observation also led to serializing app Git reads with disk removal.
+- A Windows build initially hit an executable file lock while the UI probe was running. It passed
+  after the probe closed. No such failure remains in the final checks.
+
+Not verified: a human keyboard/Alt-Tab walkthrough (focus was dispatched by CDP), packaged release
+installation/Explorer launch, network-drive paths, or an authenticated Claude/Codex conversation
+inside a worktree. The custom-command agent exercised the shared real ConPTY/session path.
+
+## Phase 5 verification — 2026-10-31
+
+| CLI | Windows executable | Version / evidence |
+|---|---|---|
+| Claude Code | `C:\Users\cpamp\.local\bin\claude.exe` | `2.1.316 (Claude Code)`; `--help` (`--settings`), hooks reference, `-p` probe |
+| Codex CLI | `C:\nvm4w\nodejs\codex.cmd` | `codex-cli 0.159.2`; `--help` (`-c`), binary strings (`notify` payload), `exec` probe |
+
+Findings and probes are in decisions (Phase 5 findings, D35–D40). Model prompts were sent on the
+user's accounts only where the exit criteria require them: one `claude -p --model haiku` probe,
+one `codex exec` probe, two short Claude Haiku turns and one Codex turn in the app.
+
+### Automated checks (Windows and WSL)
+
+| Check | Result |
+|---|---|
+| `npm run check`, `npm run lint`, `npm run build` | Pass |
+| `npm test` | Pass, 33 tests (tree attention roll-ups, attention labels) |
+| `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | Pass |
+| `cargo test --lib` | Pass, 86 Windows / 85 WSL |
+| `cargo test --test attention` | Pass, 7 (Windows: named pipe + ConPTY; WSL: Unix socket + PTY) |
+| `cargo test --test agents` / `git_worktrees` / `sessions` | Pass, 9 / 8 / 13 Windows (2 opt-in ignored), 9 WSL |
+
+New coverage:
+
+| Area | Tests |
+|---|---|
+| Hook payload parsing (`notifications/events.rs`) | captured Claude `Stop` and Codex `agent-turn-complete` payloads; documented `permission_prompt`; every notification type mapped or ignored; malformed input; message cleanup |
+| State transitions (`notifications/attention.rs`) | raise on unfocused, ignore focused, clear on focus, fallback can't replace hook, hook upgrades fallback, same-strength replacement, repeats ignored, 10 s debounce across episodes, quiet only after ≥ 4 KiB unfocused output, focused output resets, setting off |
+| BEL detection (`notifications/bell.rs`) | plain bells; OSC title/hyperlink/OSC 9 terminators; ST; DCS/APC; chunk boundaries; CAN |
+| IPC (`platform/ipc.rs`) | 8 concurrent clients; oversized message dropped; unique endpoints; missing endpoint fails |
+| Providers | Claude settings file (exec-form hooks, no `"` in args, idempotent); Codex `-c notify` TOML literal; `'` in path refused; custom has none |
+| End to end (`tests/attention.rs`, real helper binary) | hook typed **inside** a session's shell reaches the app (env inheritance) and notifies; focus clears; focused agent ignored; background window counts as unfocused; debounce; per-agent and global toggles keep badges; unknown/stopped/malformed events ignored; BEL through a real PTY (ConPTY on Windows), upgraded by a hook, ignored when disabled; quiet after activity, not for the focused agent; hook args placed before `--session-id` and before Codex `resume` |
+
+### Actual Windows app run
+
+Debug build, Windows Vite server, throwaway `AGENT_ORGANIZER_DATA_DIR`, WebView2 debug port and an
+ad hoc CDP driver (outside the repository; it clicked sidebar rows and buttons and sent terminal
+input through `write_input`). Artifacts and screenshots are in
+`C:\Users\cpamp\AppData\Local\Temp\ao-phase5\ui`. The app window was not in the foreground for most
+of the run (`document.hasFocus()` false), so every agent counted as unfocused.
+
+1. **Claude Code permission prompt.** Claude agent (`--model haiku --permission-mode default`) in
+   `ui\claude work`. Prompted "Use the Bash tool to run exactly this command: echo again >
+   phase5b.txt", then selected another agent. Result: `attention = {reason: permission, strength:
+   hook, message: "Claude needs your permission"}`. The sidebar showed `!` "needs attention" on the
+   agent and a count of 1 on its workspace and project. A toast "Claude — Claude needs your
+   permission" appeared in Windows' toast history; `phase5b.txt` was not created while the prompt
+   waited. A first attempt ran in the account's default *auto* mode, so no permission was asked.
+   That run still produced a `Stop` → `turn_complete` badge and a "Finished its turn" toast.
+2. **Codex turn completion.** Codex agent in `C:\Users\cpamp` (already trusted in the user's config,
+   see below), prompted "Reply with just the word hi", then another agent selected. Result:
+   `turn_complete`/`hook` attention, badges (project count 2), toast "Codex home — Finished its turn".
+   Earlier, a Codex session left at its trust prompt with the window in the background produced the
+   weaker `quiet` signal ("Output went quiet (may be waiting)").
+3. **Global config unchanged.** A baseline of SHA-256 hashes and copies was taken at 11:02, before
+   any probe. After the run: `~/.claude/settings.json`, `~/.codex/config.toml` and `config.toml.bak`
+   hashes identical; `diff` against the copies empty; `~/.claude/settings.local.json` and
+   `~/.codex/hooks.json` still don't exist. `~/.claude.json` (Claude Code's state file, rewritten on
+   every run) changed only in counters/caches and one `projects` entry for `ui\claude work` with
+   `hasTrustDialogAccepted`, from accepting Claude's own folder-trust dialog. Its hook-named keys
+   are feature-flag cache entries, identical to the baseline. Codex's trust prompt for `ui\codex
+   work` says "Your trust decision will be saved", so it was quit without answering and Codex was
+   run in an already-trusted folder instead.
+4. **Focus clears attention.** With the window focused, selecting the flagged Claude agent cleared
+   its attention (`attention: null`, badge gone). Emitting `attention-activate` (what a toast click
+   sends) expanded the collapsed workspace and selected the agent.
+
+### Not verified
+
+| Item | Why | How to check |
+|---|---|---|
+| Clicking a real toast focuses the app and agent | Toast banners didn't appear on this machine during the run (likely Do Not Disturb; toasts went straight to Notification Center). The user chose to skip clicking. The UI half (event → reveal + select → clear) was exercised; the WinRT `Activated` → window focus path was not. | Run `npm run tauri dev`, start an agent, send a prompt, switch to another agent and another app. Click the toast (or open it from Win+N): the window comes forward with that agent selected and its badge cleared. |
+| Activation from Notification Center after the banner is gone | Dev builds use PowerShell's AUMID (D40). | Same as above, clicking from Win+N. |
+| Installed (bundled) build's toast identity | Not packaged this phase. | Install a bundle, trigger a notification, check the app name shown and the click. |

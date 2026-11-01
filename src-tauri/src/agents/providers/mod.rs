@@ -5,10 +5,10 @@ pub mod claude;
 pub mod codex;
 pub mod custom;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use crate::domain::SessionIdSupport;
-use crate::domain::{ProviderId, ProviderInfo, SessionId};
+use crate::domain::{ProviderId, ProviderInfo};
 use crate::platform::exe::ExeError;
 
 /// What the user (later: a saved agent) asked to launch.
@@ -36,7 +36,16 @@ pub struct LaunchSpec {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AttentionSetup {
     pub env: Vec<(String, String)>,
+    /// Placed before every other argument.
     pub args: Vec<String>,
+}
+
+/// How provider hooks reach the app: they run `program attention-hook <provider>` (D35).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookCommand {
+    pub program: PathBuf,
+    /// Where a provider may keep session-independent hook configuration files.
+    pub config_dir: PathBuf,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -74,7 +83,8 @@ pub trait Provider: Send + Sync {
         SessionIdSupport::Unsupported
     }
 
-    fn attention_setup(&self, _session: SessionId) -> AttentionSetup {
+    /// Session-scoped hook configuration; must never change the user's global CLI config.
+    fn attention_setup(&self, _hooks: &HookCommand) -> AttentionSetup {
         AttentionSetup::default()
     }
 }
@@ -155,6 +165,19 @@ fn resolve_cli(request: &LaunchRequest, default: &str) -> Result<PathBuf, Provid
         &request.cwd,
         path,
     )?)
+}
+
+/// Writes `contents` unless the file already holds exactly that.
+fn write_if_changed(path: &Path, contents: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(path).is_ok_and(|current| current == contents) {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let partial = path.with_extension("tmp");
+    std::fs::write(&partial, contents)?;
+    std::fs::rename(&partial, path)
 }
 
 fn validate_id(id: &str) -> Result<(), ProviderError> {
@@ -276,6 +299,69 @@ mod cli_tests {
             }
         }
     }
+    #[test]
+    fn claude_hooks_come_from_a_session_settings_file() {
+        let dir = std::env::temp_dir().join(format!("ao hooks {}", uuid::Uuid::new_v4()));
+        let hooks = HookCommand {
+            program: PathBuf::from(r"C:\Program Files\Agent Organizer\agent-organizer.exe"),
+            config_dir: dir.clone(),
+        };
+        let setup = claude::ClaudeCode.attention_setup(&hooks);
+        let file = dir.join("claude-hooks.json");
+        assert_eq!(
+            setup.args,
+            vec![
+                "--settings".to_string(),
+                file.to_string_lossy().into_owned()
+            ]
+        );
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let expected = serde_json::json!([{ "hooks": [{
+            "type": "command",
+            "command": r"C:\Program Files\Agent Organizer\agent-organizer.exe",
+            "args": ["attention-hook", "claude"],
+            "timeout": 10,
+        }]}]);
+        assert_eq!(written["hooks"]["Notification"], expected);
+        assert_eq!(written["hooks"]["Stop"], expected);
+        assert_eq!(written["hooks"].as_object().unwrap().len(), 2);
+        // Exec form: no shell, so no quoting, and no `"` reaches a `.cmd` shim's command line.
+        assert!(setup.args.iter().all(|a| !a.contains('"')));
+        // Idempotent.
+        assert_eq!(claude::ClaudeCode.attention_setup(&hooks), setup);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn codex_notify_is_a_per_session_config_override() {
+        let hooks = HookCommand {
+            program: PathBuf::from(r"C:\Program Files\Agent Organizer\agent-organizer.exe"),
+            config_dir: std::env::temp_dir(),
+        };
+        let setup = codex::Codex.attention_setup(&hooks);
+        assert_eq!(
+            setup.args,
+            vec![
+                "-c",
+                r"notify=['C:\Program Files\Agent Organizer\agent-organizer.exe','attention-hook','codex']"
+            ]
+        );
+        assert!(setup.env.is_empty());
+        let quoted = HookCommand {
+            program: PathBuf::from(r"C:\Users\O'Brien\agent-organizer.exe"),
+            config_dir: std::env::temp_dir(),
+        };
+        assert_eq!(
+            codex::Codex.attention_setup(&quoted),
+            AttentionSetup::default()
+        );
+        assert_eq!(
+            custom::CustomCommand.attention_setup(&hooks),
+            AttentionSetup::default()
+        );
+    }
+
     #[test]
     fn invalid_resume_ids_rejected() {
         for id in ["", "--last", "not-a-uuid"] {

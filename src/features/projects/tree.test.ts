@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Agent } from "../../services/agents";
 import type { Tree, Workspace } from "../../services/projects";
-import type { SessionInfo, SessionStatus } from "../../services/sessions";
+import type { Attention, SessionInfo, SessionStatus } from "../../services/sessions";
 import { buildTree, plural } from "./tree";
 
 const workspace = (id: string, projectId: string, featureId: string | null): Workspace => ({
@@ -11,10 +11,12 @@ const agent = (id: string, workspaceId: string): Agent => ({
   id, name: id, provider: "custom", workspaceId, executable: "cmd", extraArgs: [], envOverrides: {},
   lastProviderSessionId: null, notificationsEnabled: true,
 });
-const session = (id: number, agentId: string, status: SessionStatus): SessionInfo => ({
+const session = (id: number, agentId: string, status: SessionStatus, attention: Attention | null = null): SessionInfo => ({
   id, agentId, status, title: agentId, providerSessionId: null, provider: "custom", program: "cmd",
-  args: [], cwd: "C:/", pid: 1, startedAtMs: 0,
+  args: [], cwd: "C:/", pid: 1, attention, startedAtMs: 0,
 });
+const hook: Attention = { reason: "permission", strength: "hook", message: "Bash", sinceMs: 1 };
+const bell: Attention = { reason: "bell", strength: "fallback", message: null, sinceMs: 2 };
 
 const tree: Tree = {
   projects: [{ id: "p1", name: "One", rootPath: "C:/p1" }, { id: "p2", name: "Two", rootPath: "C:/p2" }],
@@ -47,6 +49,28 @@ describe("buildTree", () => {
     expect(one?.workspaces[0]?.agents[0]?.session?.id).toBe(3);
     expect(one?.running).toBe(2);
     expect(two?.running).toBe(0);
+  });
+
+  it("rolls attention up with the strongest signal", () => {
+    const running = { state: "running" } as const;
+    const [one, two] = buildTree(tree, [
+      session(1, "a1", running, bell),
+      session(2, "a2", running, hook),
+      session(3, "a3", running, bell),
+      session(4, "a4", running),
+    ]);
+    expect(one?.workspaces[0]?.agents[0]?.attention).toEqual(bell);
+    expect(one?.workspaces[0]?.attention).toEqual({ count: 1, strength: "fallback" });
+    expect(one?.features[0]?.workspaces[0]?.attention).toEqual({ count: 2, strength: "hook" });
+    expect(one?.features[0]?.attention).toEqual({ count: 2, strength: "hook" });
+    expect(one?.attention).toEqual({ count: 3, strength: "hook" });
+    expect(two?.attention).toEqual({ count: 0, strength: null });
+  });
+
+  it("ignores attention on sessions that are no longer running", () => {
+    const [one] = buildTree(tree, [session(1, "a1", { state: "exited", code: 0, stopped: false }, hook)]);
+    expect(one?.workspaces[0]?.agents[0]?.attention).toBeNull();
+    expect(one?.attention).toEqual({ count: 0, strength: null });
   });
 
   it("uses an agent's newest session", () => {

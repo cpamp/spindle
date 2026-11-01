@@ -5,8 +5,16 @@
   import { ui, type MenuItem } from "../../state/ui.svelte";
   import { start, stop } from "../agents/actions";
   import { startOptions } from "../agents/start";
-  import { statusLabel } from "../sessions/status";
-  import { buildTree, plural, type AgentNode, type FeatureNode, type ProjectNode, type WorkspaceNode } from "./tree";
+  import { attentionLabel, statusLabel } from "../sessions/status";
+  import {
+    buildTree,
+    plural,
+    type AgentNode,
+    type AttentionRollup,
+    type FeatureNode,
+    type ProjectNode,
+    type WorkspaceNode,
+  } from "./tree";
 
   const projects = $derived(buildTree(treeStore.tree, sessionStore.sessions));
 
@@ -64,10 +72,11 @@
         label: "Edit workspace…",
         action: () => ui.open({ kind: "workspace", projectId: workspace.projectId, featureId: workspace.featureId, workspace }),
       },
+      ...(workspace.kind === "worktree" ? [{ label: "Remove worktree from disk…", danger: true, disabled: running > 0 || workspace.missing, action: () => ui.open({ kind: "remove-worktree", workspace }) }] : []),
       { label: "Check folder again", action: () => ui.run(() => treeStore.refresh()) },
       "separator",
       {
-        label: "Delete workspace…",
+        label: "Forget workspace…",
         danger: true,
         disabled: running > 0,
         title: running > 0 ? stopReason : undefined,
@@ -119,15 +128,27 @@
   {#if count > 0 && ui.collapsed.has(id)}<span class="badge" title="{plural(count, 'running agent')}">{count}</span>{/if}
 {/snippet}
 
+<!-- Solid for confirmed provider events, hollow when only fallback signals (bell, quiet) fired. -->
+{#snippet attentionBadge(rollup: AttentionRollup)}
+  {#if rollup.count > 0}
+    <span
+      class="attention"
+      class:weak={rollup.strength !== "hook"}
+      title="{plural(rollup.count, 'agent')} need{rollup.count === 1 ? 's' : ''} attention{rollup.strength === 'hook' ? '' : ' (possibly)'}"
+    >{rollup.count}</span>
+  {/if}
+{/snippet}
+
 {#snippet workspaceRows(node: WorkspaceNode, depth: number)}
   {@const { workspace } = node}
   <li>
-    <div class="row" style:--depth={depth} oncontextmenu={(e) => openMenu(e, workspaceMenu(node))} role="none">
-      <button class="node" onclick={() => ui.toggle(workspace.id)} title={workspace.path} aria-expanded={!ui.collapsed.has(workspace.id)}>
+    <div class="row" class:selected={ui.selectedWorkspaceId === workspace.id} style:--depth={depth} oncontextmenu={(e) => openMenu(e, workspaceMenu(node))} role="none">
+      <button class="node" onclick={() => { ui.selectWorkspace(workspace.id); ui.toggle(workspace.id); }} title={workspace.path} aria-expanded={!ui.collapsed.has(workspace.id)}>
         {@render toggle(workspace.id, node.agents.length > 0)}
         <span class="icon" aria-hidden="true">{workspace.kind === "main" ? "⌂" : "▫"}</span>
         <span class="label" class:missing={workspace.missing}>{workspace.name}</span>
         {#if workspace.missing}<span class="tag warn" title="The folder {workspace.path} no longer exists">missing</span>{/if}
+        {@render attentionBadge(node.attention)}
         {@render runningBadge(node.running, workspace.id)}
       </button>
       {@render more(() => workspaceMenu(node), workspace.name)}
@@ -135,7 +156,7 @@
     {#if !ui.collapsed.has(workspace.id)}
       <ul>
         {#each node.agents as agentNode (agentNode.agent.id)}
-          {@const { agent, session } = agentNode}
+          {@const { agent, session, attention } = agentNode}
           {@const state = session ? (session.status.state === "exited" && session.status.stopped ? "stopped" : session.status.state) : "stopped"}
           <li>
             <div
@@ -149,7 +170,12 @@
                 <span class="chevron empty" aria-hidden="true">▸</span>
                 <span class="dot {state}" aria-hidden="true"></span>
                 <span class="label">{agent.name}</span>
-                <span class="status">{session ? statusLabel(session.status) : treeStore.providerName(agent.provider)}</span>
+                {#if attention}
+                  <span class="attention" class:weak={attention.strength !== "hook"} title={attentionLabel(attention)}>!</span>
+                  <span class="status needs" class:weak={attention.strength !== "hook"}>{attention.strength === "hook" ? "needs attention" : "attention?"}</span>
+                {:else}
+                  <span class="status">{session ? statusLabel(session.status) : treeStore.providerName(agent.provider)}</span>
+                {/if}
               </button>
               {@render more(() => agentMenu(agentNode, node), agent.name)}
             </div>
@@ -183,6 +209,7 @@
           <button class="node" onclick={() => ui.toggle(project.id)} title={project.rootPath} aria-expanded={!ui.collapsed.has(project.id)}>
             {@render toggle(project.id, hasChildren)}
             <span class="label">{project.name}</span>
+            {@render attentionBadge(node.attention)}
             {@render runningBadge(node.running, project.id)}
           </button>
           {@render more(() => projectMenu(node), project.name)}
@@ -197,6 +224,7 @@
                     {@render toggle(feature.id, featureNode.workspaces.length > 0)}
                     <span class="icon" aria-hidden="true">◇</span>
                     <span class="label">{feature.name}</span>
+                    {@render attentionBadge(featureNode.attention)}
                     {@render runningBadge(featureNode.running, feature.id)}
                   </button>
                   {@render more(() => featureMenu(featureNode), feature.name)}
@@ -344,6 +372,30 @@
     color: var(--bg);
     background: var(--ok);
     border-radius: 8px;
+  }
+  .attention {
+    flex: none;
+    min-width: 16px;
+    padding: 0 4px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 14px;
+    text-align: center;
+    color: var(--bg);
+    background: var(--attention);
+    border: 1px solid var(--attention);
+    border-radius: 8px;
+  }
+  .attention.weak {
+    color: var(--attention);
+    background: none;
+    border-style: dashed;
+  }
+  .status.needs {
+    color: var(--attention);
+  }
+  .status.needs.weak {
+    color: var(--muted);
   }
   .more {
     flex: none;

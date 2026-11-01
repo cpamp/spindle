@@ -1,6 +1,7 @@
 //! Thin Tauri command layer: argument shaping and error-to-message mapping only.
 
 pub mod agents;
+pub mod git;
 pub mod projects;
 pub mod sessions;
 

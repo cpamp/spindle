@@ -5,4 +5,6 @@ pub mod scrollback;
 pub mod session;
 pub mod startup;
 
-pub use session::{AttachInfo, OutputSink, PtyError, SpawnSpec, TermSize, TerminalSession};
+pub use session::{
+    AttachInfo, OutputObserver, OutputSink, PtyError, SpawnSpec, TermSize, TerminalSession,
+};

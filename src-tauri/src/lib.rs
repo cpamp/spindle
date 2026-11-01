@@ -1,6 +1,8 @@
 pub mod agents;
 pub mod commands;
 pub mod domain;
+pub mod git;
+pub mod notifications;
 pub mod platform;
 pub mod storage;
 pub mod terminal;
@@ -11,11 +13,15 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use agents::providers::ProviderRegistry;
 use agents::{SessionEvents, SessionManager};
 use domain::SessionInfo;
+use notifications::Notification;
 use storage::Store;
 
 /// Overrides the data folder, e.g. to run a test instance without touching real settings.
 const DATA_DIR_VAR: &str = "AGENT_ORGANIZER_DATA_DIR";
 const DATABASE_FILE: &str = "agent-organizer.sqlite3";
+/// Holds provider hook configuration files (decisions D36).
+const ATTENTION_DIR: &str = "attention";
+const MAIN_WINDOW: &str = "main";
 
 /// Forwards session list changes to the frontend.
 struct TauriEvents(AppHandle);
@@ -25,6 +31,32 @@ impl SessionEvents for TauriEvents {
         if let Err(e) = self.0.emit("sessions-changed", sessions) {
             tracing::warn!(error = %e, "emitting sessions-changed failed");
         }
+    }
+
+    fn notify(&self, notification: Notification) {
+        let app = self.0.clone();
+        let agent_id = notification.agent_id.clone();
+        let shown = notifications::toast::show(
+            &self.0.config().identifier,
+            &notification.title,
+            &notification.body,
+            move || activate_agent(&app, &agent_id),
+        );
+        if let Err(e) = shown {
+            tracing::warn!(error = %e, "showing a notification failed");
+        }
+    }
+}
+
+/// A notification was clicked: bring the window forward and let the page select the agent.
+fn activate_agent(app: &AppHandle, agent_id: &str) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    if let Err(e) = app.emit("attention-activate", agent_id) {
+        tracing::warn!(error = %e, "emitting attention-activate failed");
     }
 }
 
@@ -46,6 +78,12 @@ pub fn run() {
             let store = Store::open(&path)?;
             let events = Box::new(TauriEvents(app.handle().clone()));
             let manager = SessionManager::new(ProviderRegistry::builtin(), store, events);
+            // Without hooks, agents still get the fallback signals (D38).
+            if let Err(e) = std::env::current_exe()
+                .and_then(|exe| manager.enable_attention_hooks(exe, dir.join(ATTENTION_DIR)))
+            {
+                tracing::warn!(error = %e, "attention hooks unavailable");
+            }
             let tree = manager.tree()?;
             tracing::info!(
                 projects = tree.projects.len(),
@@ -71,6 +109,13 @@ pub fn run() {
             commands::agents::remove_agent,
             commands::agents::get_settings,
             commands::agents::set_settings,
+            commands::git::project_git,
+            commands::git::workspace_git,
+            commands::git::create_worktree,
+            commands::git::import_worktree,
+            commands::git::preview_worktree_removal,
+            commands::git::remove_worktree,
+            commands::git::prune_worktrees,
             commands::projects::get_tree,
             commands::projects::create_project,
             commands::projects::update_project,
@@ -90,6 +135,7 @@ pub fn run() {
             commands::sessions::resize_session,
             commands::sessions::stop_session,
             commands::sessions::close_session,
+            commands::sessions::set_attention_focus,
             commands::sessions::quit_app,
         ])
         .build(tauri::generate_context!())

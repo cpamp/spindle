@@ -1,0 +1,8 @@
+# branch.oid f538a78fe0cebd4ddfa32197bd21bac632a0c946\0
+# branch.head main\0
+# branch.upstream upstream\0
+# branch.ab +1 -0\0
+1 .M N... 100644 100644 100644 e79c5e8f964493290a409888d5413a737e8e5dd5 e79c5e8f964493290a409888d5413a737e8e5dd5 edited.txt\0
+2 R. N... 100644 100644 100644 93a9e06d23ffb27541048940052c7a076c7a195a 93a9e06d23ffb27541048940052c7a076c7a195a R100 new name.txt\0
+old name.txt\0
+? untracked ü.txt\0

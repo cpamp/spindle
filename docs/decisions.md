@@ -277,3 +277,179 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
 - **Alternatives:** Persisting UI state in SQLite; selecting sessions (Phase 1–2).
 - **Reason:** These are per-window conveniences, and losing them is harmless. An agent is the
   stable thing a user returns to; its session comes and goes.
+
+## Phase 4 (2026-10-31)
+
+### D31. One argument-array Git boundary, with NUL-delimited porcelain
+- **Decision:** `git/` owns every Git process invocation and parser. It runs `git` directly with
+  argument arrays, suppresses console windows on Windows, removes inherited repository/index
+  overrides, disables optional status locks and interactive credential prompts, and reports errors.
+  Worktree lists use `--porcelain -z`; status uses `--porcelain=v2 --branch -z --untracked-files=all`.
+  Local branches come from `for-each-ref`. No fetch or network operation is added.
+- **Alternatives:** A Git library; shell commands; parsing human-readable output.
+- **Reason:** The spec requires the CLI. NUL records preserve spaces, tabs, newlines and Unicode
+  paths, including both paths in a rename. Ahead/behind is local information from the upstream
+  tracking ref. Non-UTF-8 paths produce an error instead of a potentially destructive lossy match.
+  Git commands run on Tauri's blocking pool. Reads share the lifecycle lock with removals so
+  a Windows status process cannot hold the target cwd open during app-initiated removal.
+  No new dependencies.
+
+### D32. Worktree creation/import and configurable destination
+- **Decision:** The existing workspace dialog adds Create and Import modes, disabled for non-repos.
+  Create accepts a new branch from the project's current HEAD or an existing local branch.
+  Default destination is `<main-repo>.worktrees/branch-<slug>`; non-ASCII-alphanumeric characters
+  other than `-` and `_` become `-`. The prefix avoids Windows device names. Settings can override
+  the base directory; the dialog can override a single full destination. Existing destinations and
+  slug collisions are refused. Branches are checked by `git check-ref-format --branch`, with
+  option-like names, HEAD and checkout shorthand rejected first.
+- **Alternatives:** Nested directories for slash branches; automatic numeric collision suffixes;
+  native folder picker; remote branch checkout.
+- **Reason:** Flat portable names work on Windows and never overwrite existing folders. Typed paths
+  continue D29. Import validates membership in the selected repo, reuses no duplicate folder within
+  that project, and supports detached linked worktrees. The main repo remains a root workspace.
+  Worktree folder edits are refused; rename/regroup still work. If saving after Git creation fails,
+  keep the files and tell the user to import them rather than attempt destructive rollback.
+
+### D33. Separate forgetting a workspace from removing a worktree on disk
+- **Decision:** Keep database-only deletion as **Forget workspace**. **Remove worktree from disk**
+  reviews the live branch, HEAD and changed-file list, including ignored files. Removal rechecks
+  that preview under the lifecycle lock shared with starts; a changed preview requires review again.
+  Running/stopping sessions in that folder or its children block removal, including aliases in
+  another project and legacy sessions. Main, bare and locked worktrees are refused. Missing trees
+  are directed to explicit prune. Dirty removal requires a checkbox; only that consent permits
+  `--force`. Ordinary Git checks still apply.
+- **Alternatives:** One deletion action; trusting only the UI; excluding ignored files from review.
+- **Reason:** Prevent unintended data loss and start/remove races. Git can delete ignored files even
+  without `--force`, so ignored contents also need confirmation. Optional branch deletion uses
+  `branch -d`; a separate unmerged-commits checkbox permits `-D`. If that optional step fails, report
+  successful worktree removal with a warning that the branch was kept. Other saved aliases remain
+  visible as missing. External programs are not locked by the app; they can still change files.
+
+### D34. Git panel selection, refresh and explicit pruning
+- **Decision:** Selecting a workspace shows its Git panel even when it has no agents. Selecting an
+  agent shows its workspace's panel. Refresh on selection, window focus, tree mutations and the
+  Refresh Git button; no timer. Late responses from an obsolete panel are discarded. Missing
+  unlocked linked worktrees are offered for review from the panel and workspace dialog. Prune
+  rechecks the reviewed missing paths and running sessions, then runs `worktree prune --expire now`
+  only on submission. Saved records and branches stay intact; locked registrations are kept.
+- **Alternatives:** Polling; automatically prune missing folders; automatically remove saved records.
+- **Reason:** Matches Section 8 and keeps external deletion visible. Workspace selection is transient;
+  the existing persisted agent selection remains unchanged. A `worktree_location` settings row uses
+  D28's section mechanism, so no schema migration is needed.
+
+## Phase 5 (2026-10-31)
+
+### Findings: provider hook and notify mechanisms (installed CLIs)
+- **Versions:** Claude Code **2.1.316** (`C:\Users\cpamp\.local\bin\claude.exe`), codex-cli **0.159.2**
+  (`C:\nvm4w\nodejs\codex.cmd`; also 0.159.2 in WSL). Unchanged since Phase 3.
+- **Claude Code.** `claude --help` lists `--settings <file-or-json>` ("load additional settings").
+  [Hooks reference](https://code.claude.com/docs/en/hooks): `Notification` (input `message`, `title`,
+  `notification_type`: `permission_prompt`, `idle_prompt`, `elicitation_dialog`, `agent_needs_input`,
+  …) and `Stop` (turn finished; `last_assistant_message`, `stop_hook_active`). A command hook with
+  `args` is spawned directly ("no shell involved"), and hooks inherit the CLI's environment.
+  **Probed on Windows** (`claude -p --model haiku --settings <file>`, one short prompt): an exec-form
+  `Stop` hook from `--settings` ran, received an argument containing spaces intact and the session
+  environment, and got the documented JSON on stdin. `--bare`/`--safe-mode` and a `disableAllHooks`
+  or `allowManagedHooksOnly` setting would disable these hooks.
+- **Codex.** `codex -c key=value` overrides any config key for one invocation without reading or
+  writing `~/.codex/config.toml`. The 0.159.2 binary still contains the legacy `notify` program
+  (payload `agent-turn-complete` with `thread-id`, `turn-id`, `cwd`, `input-messages`,
+  `last-assistant-message`). **Probed on Windows** (`codex exec -c "notify=['…node.exe','…log.js','arg']"`):
+  the program ran with its own arguments, the session environment and the JSON as its last argument.
+  `notify` reports turn completion only. Codex's newer `hooks` (with `PermissionRequest`) still require
+  a trust step recorded in the user's config (D21), so they are not used.
+- **Global config check:** the user has no Claude `hooks`, no `settings.local.json`, and no Codex
+  `notify`/`[hooks]`, so per-session injection shadows nothing. After both probes,
+  `~/.claude/settings.json`, `~/.codex/config.toml` and `config.toml.bak` hashed identically to the
+  baseline. `~/.claude.json` changed, but only in keys Claude Code rewrites itself on every run
+  (experiment caches, timestamps). That file is CLI state, not configuration the app edits.
+- **OS notifications.** `tauri-plugin-notification` 2.4.0 (latest stable) shows desktop
+  notifications through `notify-rust` and exposes no click callback on desktop. Spec §7 requires
+  a click to focus the agent. `tauri-winrt-notification` 0.8.1 (the crate `notify-rust` uses on
+  Windows) has `Toast::on_activated`. A throwaway probe showed a toast delivered to the Windows
+  notification history. Clicking it was not automated (see D40).
+
+### D35. Attention events: the app binary is the hook helper; one local IPC endpoint per app run
+- **Decision:** `agent-organizer attention-hook <claude|codex> [payload]` is handled in `main`
+  before Tauri starts. It parses the provider payload into a small normalized event (pure,
+  unit-tested functions). It sends one JSON line to the app, always exits 0, prints nothing, and
+  gives up after ~2 s. The app listens on a named pipe `\\.\pipe\agent-organizer-<pid>-<uuid>`
+  (Unix: a socket in the temp folder), one listener thread, one short thread per connection, 64 KiB
+  message cap. Each session gets `AGENT_ORGANIZER_ENDPOINT` and `AGENT_ORGANIZER_SESSION` in its
+  environment. Hooks inherit them, so the hook command itself is identical for every session. Events
+  for unknown, exited or agent-less sessions are dropped.
+- **Alternatives:** A separate helper executable; loopback TCP; parsing provider payloads in the app;
+  passing the agent ID on the hook command line.
+- **Reason:** One binary means helper and app always agree on the protocol, and no extra file has
+  to be shipped. A named pipe needs no port and no firewall rule. Its default ACL lets only the owner
+  write, and the random name keeps instances apart. The app session ID (not the agent ID) means a
+  late event from a previous run of the same agent can't mark the new one.
+
+### D36. Per-session provider configuration; nothing global is written
+- **Claude Code:** prepend `--settings <file>`. The file is written once per app start to the
+  data folder (`attention/claude-hooks.json`) with exec-form hooks for `Notification` (all types)
+  and `Stop` that run `<app exe> attention-hook claude`. A file path, not inline JSON, because
+  `claude.cmd` shims can't receive `"` (D7). Claude merges these hooks with the user's own.
+- **Codex:** prepend `-c notify=['<app exe>','attention-hook','codex']` (TOML literal strings, so no
+  `"`; a `'` in the exe path makes the app skip `notify` and log it). It goes before `resume` so it
+  applies to resumed sessions too. A user-configured `notify` would be replaced for app sessions
+  only; this user has none.
+- **Alternatives:** Edit `~/.claude/settings.json` / `config.toml`; a project `.claude/settings.local.json`
+  in the workspace; Codex `hooks` (needs trust state in global config); isolated `CODEX_HOME`.
+- **Reason:** Session-scoped, nothing on disk outside the app's data folder, nothing to undo. Workspace
+  files would show up in the user's Git status. Known gaps: an extra `--settings` in the agent's own
+  arguments wins over the app's (Claude keeps one value), and `--bare`/`--safe-mode` skip hooks.
+  Those sessions fall back to D38.
+
+### D37. Attention is an overlay on running sessions, with a strength
+- **Decision:** `SessionInfo.attention: { reason, strength, message, sinceMs } | null`. Reasons:
+  `permission` (Claude `permission_prompt`), `input` (other Claude notifications such as
+  `idle_prompt` or elicitation), `turn_complete` (Claude `Stop`, Codex `agent-turn-complete`),
+  `bell`, `quiet`. Strength is `hook` for the first three, `fallback` for the last two. The UI shows
+  `needs_attention` for a running session with attention set. Transitions:
+  - an event for the **focused** agent (app window focused and the agent selected) is ignored;
+  - otherwise it sets attention when there is none, or replaces it when at least as strong
+    (`hook` beats `fallback`; a fallback never replaces a hook);
+  - focusing the agent clears it, and so does leaving `running` (stopping/exited).
+- **Alternatives:** A fourth `SessionStatus` variant; per-agent attention stored in SQLite.
+- **Reason:** Stop/exit already have their own states; an overlay can't conflict with them, and it
+  disappears with the session (attention is runtime state, never saved).
+
+### D38. Fallback signals: BEL and quiet-after-activity, weaker than hooks
+- **Decision:** The PTY reader passes output to an observer. A small escape-sequence state machine
+  counts `BEL` only outside OSC/DCS/APC/PM/SOS strings, where `BEL` is a terminator, not a bell.
+  **Quiet:** while an agent is not focused, at least 4 KiB of output followed by N seconds without
+  output (setting, default 20 s, 0 disables) raises `quiet` once; the counter resets on focus and on
+  firing. Bytes are counted, never inspected for text. Both are shown with a hollow badge and
+  "possibly" wording.
+- **Alternatives:** Parse provider prompts from screen text (forbidden by the spec); count output
+  produced while focused.
+- **Reason:** Spec §7. Counting only unfocused output avoids flagging a session just because the
+  user typed into it and switched away. Quiet covers Codex approval prompts, which `notify` does not
+  report.
+
+### D39. OS notifications: when, debounce and toggles
+- **Decision:** A notification is sent when a session enters attention, or when attention moves from
+  `fallback` to `hook`, and only if: the agent isn't focused; notifications are enabled globally;
+  the agent's `notificationsEnabled` is on; and that agent hasn't been notified in the last 10 s.
+  Badges are always shown. Settings gain a `notifications` section
+  (`enabled`, `bell`, `quietSeconds`); the agent dialog edits the existing per-agent flag.
+  The frontend reports focus (`set_attention_focus`: window focused + selected agent) on selection
+  change and window focus/blur.
+- **Alternatives:** Deciding in the frontend; disabling detection along with notifications.
+- **Reason:** The backend has the session state, the focus and the timers in one place. Disabling
+  notifications shouldn't hide badges.
+
+### D40. Windows toasts through `tauri-winrt-notification`, not `tauri-plugin-notification` (spec deviation)
+- **Decision:** On Windows, show toasts with `tauri-winrt-notification` 0.8 and handle
+  `on_activated`. A click restores and focuses the main window and emits `attention-activate`
+  (agent ID); the frontend selects that agent, which clears its attention. Like the plugin, dev builds
+  (exe under `target\debug|release`) use PowerShell's AppUserModelID; others use the bundle
+  identifier. Other platforms show no OS notification yet (badges only; Spec §12). SPEC §3 updated.
+- **Alternatives:** `tauri-plugin-notification` (no desktop click handling); a COM activator plus a
+  registered AUMID (installer work, global registration).
+- **Reason:** Spec §7 requires that clicking focuses the agent, and the plugin can't report clicks
+  on desktop. This is the crate the plugin already uses underneath. Limitations: the in-process
+  `Activated` event needs the app running. Clicking a toast later from Notification Center routes
+  through the AUMID: in dev that is PowerShell, and in an installed build the app relaunches
+  (unverified).

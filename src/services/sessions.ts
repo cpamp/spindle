@@ -8,6 +8,16 @@ export type SessionStatus =
   | { state: "stopping" }
   | { state: "exited"; code: number | null; stopped: boolean };
 
+/** Hook events are confirmed by the provider; fallbacks (bell, quiet) are best-effort. */
+export type AttentionReason = "permission" | "input" | "turn_complete" | "bell" | "quiet";
+export type AttentionStrength = "hook" | "fallback";
+export interface Attention {
+  reason: AttentionReason;
+  strength: AttentionStrength;
+  message: string | null;
+  sinceMs: number;
+}
+
 export interface SessionInfo {
   id: number;
   title: string;
@@ -19,6 +29,8 @@ export interface SessionInfo {
   cwd: string;
   pid: number | null;
   status: SessionStatus;
+  /** Set while a running session needs the user (Spec §7). */
+  attention: Attention | null;
   startedAtMs: number;
 }
 
@@ -52,6 +64,14 @@ export const stopSession = (id: number) => invoke<void>("stop_session", { id });
 export const closeSession = (id: number) => invoke<void>("close_session", { id });
 
 export const quitApp = () => invoke<void>("quit_app");
+
+/** What the user is looking at; focusing an agent clears its attention. */
+export const setAttentionFocus = (windowFocused: boolean, agentId: string | null) =>
+  invoke<void>("set_attention_focus", { windowFocused, agentId });
+
+/** A notification was clicked; the payload is the agent ID. */
+export const onAttentionActivate = (handler: (agentId: string) => void): Promise<UnlistenFn> =>
+  listen<string>("attention-activate", (event) => handler(event.payload));
 
 export const onSessionsChanged = (handler: (sessions: SessionInfo[]) => void): Promise<UnlistenFn> =>
   listen<SessionInfo[]>("sessions-changed", (event) => handler(event.payload));

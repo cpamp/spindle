@@ -6,3 +6,5 @@ pub mod providers;
 pub mod session_manager;
 
 pub use session_manager::{CreateSession, SessionError, SessionEvents, SessionManager};
+
+pub mod worktrees;

@@ -7,8 +7,8 @@ use agent_organizer_lib::agents::hierarchy::{
 };
 use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
 use agent_organizer_lib::domain::{
-    Agent, AppSettings, ProviderId, ProviderSettings, SessionInfo, SessionStatus, TerminalSettings,
-    Workspace, WorkspaceKind,
+    Agent, AppSettings, NotificationSettings, ProviderId, ProviderSettings, SessionInfo,
+    SessionStatus, TerminalSettings, Workspace, WorkspaceKind,
 };
 use agent_organizer_lib::storage::Store;
 use std::collections::BTreeMap;
@@ -103,6 +103,7 @@ fn edit(agent: &Agent) -> AgentUpdate {
         extra_args: agent.extra_args.clone(),
         env_overrides: agent.env_overrides.clone(),
         last_provider_session_id: agent.last_provider_session_id.clone(),
+        notifications_enabled: agent.notifications_enabled,
     }
 }
 
@@ -322,6 +323,7 @@ fn everything_reappears_after_restart() {
         manager.update_agent(&claude.id, update).unwrap();
         let plain_agent = manager.create_agent(shell_agent(&plain.id)).unwrap();
         let settings = AppSettings {
+            worktree_location: None,
             provider_paths: ProviderSettings {
                 claude_code: Some(r"C:\Tools\claude.exe".into()),
                 codex: None,
@@ -329,6 +331,11 @@ fn everything_reappears_after_restart() {
             terminal: TerminalSettings {
                 font_family: "Consolas".into(),
                 font_size: 16,
+            },
+            notifications: NotificationSettings {
+                enabled: false,
+                bell: true,
+                quiet_seconds: 45,
             },
         };
         manager.set_settings(settings.clone()).unwrap();

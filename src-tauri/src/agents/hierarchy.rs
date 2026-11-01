@@ -98,14 +98,14 @@ impl SessionManager {
         Ok(reconcile(self.inner.store.load()?, Path::is_dir))
     }
 
-    fn project(&self, id: &str) -> Result<Project, SessionError> {
+    pub(super) fn project(&self, id: &str) -> Result<Project, SessionError> {
         self.inner
             .store
             .project(id)?
             .ok_or_else(|| invalid("That project no longer exists."))
     }
 
-    fn workspace(&self, id: &str) -> Result<Workspace, SessionError> {
+    pub(super) fn workspace(&self, id: &str) -> Result<Workspace, SessionError> {
         self.inner
             .store
             .workspace(id)?
@@ -113,7 +113,7 @@ impl SessionManager {
     }
 
     /// `None`, or a feature of `project_id`.
-    fn feature_in(
+    pub(super) fn feature_in(
         &self,
         project_id: &str,
         feature_id: Option<String>,
@@ -137,7 +137,7 @@ impl SessionManager {
         Ok(sessions.into_iter().map(|s| s.id).collect())
     }
 
-    fn check_path_free(
+    pub(super) fn check_path_free(
         &self,
         project_id: &str,
         path: &str,
@@ -148,7 +148,7 @@ impl SessionManager {
             .store
             .workspaces_in_project(project_id)?
             .into_iter()
-            .any(|w| w.path == path && Some(w.id.as_str()) != except);
+            .any(|w| crate::git::same_path(&w.path, path) && Some(w.id.as_str()) != except);
         if taken {
             return Err(SessionError::Configuration(format!(
                 "This project already has a workspace for '{path}'."
@@ -275,7 +275,9 @@ impl SessionManager {
             }
             WorkspaceKind::Plain => existing_dir(request.path.as_deref().unwrap_or_default())?,
             WorkspaceKind::Worktree => {
-                return Err(invalid("Git worktree workspaces aren't available yet."));
+                return Err(invalid(
+                    "Use Create worktree or Import worktree so Git can validate the folder.",
+                ));
             }
         };
         self.check_path_free(&project.id, &path, None)?;
@@ -310,6 +312,11 @@ impl SessionManager {
         let mut workspace = self.workspace(id)?;
         workspace.feature_id = self.feature_in(&workspace.project_id, update.feature_id)?;
         if update.path.trim() != workspace.path {
+            if workspace.kind == WorkspaceKind::Worktree {
+                return Err(invalid(
+                    "Worktree folders are managed by Git; import the new location as a workspace.",
+                ));
+            }
             if workspace.kind == WorkspaceKind::Main {
                 return Err(invalid(
                     "The root workspace follows the project's root folder. Edit the project to change it.",

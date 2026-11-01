@@ -18,6 +18,17 @@ impl OutputSink for ChannelSink {
     }
 }
 
+/// What the user is looking at: whether the window has focus, and the selected agent.
+#[tauri::command]
+pub async fn set_attention_focus(
+    manager: State<'_, SessionManager>,
+    window_focused: bool,
+    agent_id: Option<String>,
+) -> CommandResult<()> {
+    manager.set_focus(window_focused, agent_id);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn list_sessions(manager: State<'_, SessionManager>) -> CommandResult<Vec<SessionInfo>> {
     Ok(manager.list())

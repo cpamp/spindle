@@ -61,7 +61,11 @@ pub struct SpawnSpec {
     pub env: Vec<(String, String)>,
     pub cwd: PathBuf,
     pub size: TermSize,
+    /// Sees every output chunk on the reader thread (attention fallbacks); must be quick.
+    pub observer: Option<OutputObserver>,
 }
+
+pub type OutputObserver = Box<dyn FnMut(&[u8]) + Send>;
 
 /// Receives output frames for one attached view. Returns false once the view is gone.
 pub trait OutputSink: Send + Sync {
@@ -196,8 +200,9 @@ impl TerminalSession {
 
         spawn_thread("pty-writer", move || write_loop(writer, input_rx))?;
         let reader_shared = shared.clone();
+        let observer = spec.observer;
         spawn_thread("pty-reader", move || {
-            read_loop(reader, reader_shared, input_tx);
+            read_loop(reader, reader_shared, input_tx, observer);
         })?;
         let flusher_shared = shared.clone();
         spawn_thread("pty-flusher", move || flush_loop(flusher_shared))?;
@@ -396,7 +401,18 @@ fn write_loop(mut writer: Box<dyn Write + Send>, input: mpsc::Receiver<Vec<u8>>)
     }
 }
 
-fn read_loop(mut reader: Box<dyn Read + Send>, shared: Arc<Shared>, reply: mpsc::Sender<Vec<u8>>) {
+fn read_loop(
+    mut reader: Box<dyn Read + Send>,
+    shared: Arc<Shared>,
+    reply: mpsc::Sender<Vec<u8>>,
+    mut observer: Option<OutputObserver>,
+) {
+    let mut append = |data: &[u8]| {
+        shared.append(data);
+        if let Some(observe) = &mut observer {
+            observe(data);
+        }
+    };
     let mut reply = Some(reply);
     let mut filter = StartupQueryFilter::new(cfg!(windows));
     let mut buf = vec![0u8; READ_BUF];
@@ -408,7 +424,7 @@ fn read_loop(mut reader: Box<dyn Read + Send>, shared: Arc<Shared>, reply: mpsc:
             Err(_) => break,
         };
         if !filter.is_active() {
-            shared.append(&buf[..n]);
+            append(&buf[..n]);
             continue;
         }
         let filtered = filter.filter(&buf[..n]);
@@ -422,7 +438,7 @@ fn read_loop(mut reader: Box<dyn Read + Send>, shared: Arc<Shared>, reply: mpsc:
             reply = None;
         }
         if !filtered.output.is_empty() {
-            shared.append(&filtered.output);
+            append(&filtered.output);
         }
     }
     shared.lock().reader_done = true;

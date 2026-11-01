@@ -4,23 +4,55 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::providers::{LaunchRequest, ProviderError, ProviderRegistry};
-use crate::domain::{ProviderId, ProviderInfo, SessionId, SessionInfo, SessionStatus};
+use super::providers::{HookCommand, LaunchRequest, ProviderError, ProviderRegistry};
+use crate::domain::{
+    AttentionReason, ProviderId, ProviderInfo, SessionId, SessionInfo, SessionStatus,
+};
+use crate::notifications::bell::BellDetector;
+use crate::notifications::hook::{ENDPOINT_VAR, SESSION_VAR};
+use crate::notifications::{HookMessage, Notification, Raised, Tracker};
+use crate::platform::ipc;
 use crate::storage::{StorageError, Store};
-use crate::terminal::{AttachInfo, OutputSink, PtyError, SpawnSpec, TermSize, TerminalSession};
+use crate::terminal::{
+    AttachInfo, OutputObserver, OutputSink, PtyError, SpawnSpec, TermSize, TerminalSession,
+};
 
 /// Stop escalation (Spec §5): Ctrl+C, then close the console, then kill the tree.
 const INTERRUPT_GRACE: Duration = Duration::from_millis(500);
 const CLOSE_GRACE: Duration = Duration::from_millis(2500);
 /// How long `close` waits for a killed tree to be reported before removing the session anyway.
 const KILL_GRACE: Duration = Duration::from_secs(5);
+/// How often quiet-after-activity is checked.
+const ATTENTION_TICK: Duration = Duration::from_secs(1);
 
 pub trait SessionEvents: Send + Sync {
     fn sessions_changed(&self, sessions: Vec<SessionInfo>);
+
+    /// An agent needs attention and isn't focused; notifications are enabled for it.
+    fn notify(&self, _notification: Notification) {}
+}
+
+/// What the user is looking at (D39). An agent is focused only while the window is too.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Focus {
+    window: bool,
+    agent: Option<String>,
+}
+
+impl Focus {
+    fn is(&self, agent: &str) -> bool {
+        self.window && self.agent.as_deref() == Some(agent)
+    }
+}
+
+/// Provider hook routing, once enabled.
+struct Hooks {
+    listener: ipc::Listener,
+    command: HookCommand,
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +66,8 @@ pub struct CreateSession {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
+    #[error(transparent)]
+    Git(#[from] crate::git::GitError),
     #[error("That session no longer exists.")]
     NotFound(SessionId),
     #[error("Working directory '{}' does not exist.", .0.display())]
@@ -68,6 +102,8 @@ pub(super) struct Inner {
     next_id: AtomicU64,
     pub(super) providers: ProviderRegistry,
     events: Box<dyn SessionEvents>,
+    focus: Mutex<Focus>,
+    hooks: OnceLock<Hooks>,
 }
 
 pub(super) struct Entry {
@@ -76,25 +112,91 @@ pub(super) struct Entry {
     /// Shared with the exit callback, which may run before the entry is registered.
     status: Arc<Mutex<SessionStatus>>,
     stop_requested: Arc<AtomicBool>,
+    /// Shared with the output observer, which may run before the entry is registered.
+    attention: Arc<Mutex<Tracker>>,
     term: TerminalSession,
 }
 
 impl SessionManager {
     pub fn new(providers: ProviderRegistry, store: Store, events: Box<dyn SessionEvents>) -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                store,
-                lifecycle: Mutex::new(()),
-                sessions: Mutex::new(BTreeMap::new()),
-                publish_lock: Mutex::new(()),
-                next_id: AtomicU64::new(1),
-                providers,
-                events,
+        let inner = Arc::new(Inner {
+            store,
+            lifecycle: Mutex::new(()),
+            sessions: Mutex::new(BTreeMap::new()),
+            publish_lock: Mutex::new(()),
+            next_id: AtomicU64::new(1),
+            providers,
+            events,
+            focus: Mutex::new(Focus {
+                window: true,
+                agent: None,
             }),
+            hooks: OnceLock::new(),
+        });
+        let weak = Arc::downgrade(&inner);
+        let _ = thread::Builder::new()
+            .name("attention-ticker".into())
+            .spawn(move || attention_ticker(weak));
+        Self { inner }
+    }
+
+    /// Starts the local IPC listener and injects provider hooks into sessions started from now
+    /// on. `program` is the app binary (the hook helper); `config_dir` holds hook config files.
+    pub fn enable_attention_hooks(
+        &self,
+        program: PathBuf,
+        config_dir: PathBuf,
+    ) -> std::io::Result<()> {
+        let weak = Arc::downgrade(&self.inner);
+        let listener = ipc::Listener::start(Arc::new(move |message: Vec<u8>| {
+            let Some(inner) = weak.upgrade() else { return };
+            match serde_json::from_slice::<HookMessage>(&message) {
+                Ok(m) => inner.raise(m.session, m.reason, m.message),
+                Err(e) => tracing::debug!(error = %e, "ignoring malformed hook message"),
+            }
+        }))?;
+        tracing::info!("attention hooks listening");
+        let hooks = Hooks {
+            listener,
+            command: HookCommand {
+                program,
+                config_dir,
+            },
+        };
+        self.inner
+            .hooks
+            .set(hooks)
+            .map_err(|_| std::io::Error::other("attention hooks are already enabled"))
+    }
+
+    /// Where hook helpers connect, once enabled.
+    pub fn attention_endpoint(&self) -> Option<String> {
+        self.inner
+            .hooks
+            .get()
+            .map(|h| h.listener.endpoint().to_string())
+    }
+
+    /// Records what the user is looking at. Focusing an agent clears its attention.
+    pub fn set_focus(&self, window_focused: bool, agent_id: Option<String>) {
+        let focus = Focus {
+            window: window_focused,
+            agent: agent_id,
+        };
+        *lock(&self.inner.focus) = focus.clone();
+        let mut cleared = false;
+        for entry in self.entries() {
+            if entry.info.agent_id.as_deref().is_some_and(|a| focus.is(a)) {
+                cleared |= lock(&entry.attention).clear();
+            }
+        }
+        if cleared {
+            self.inner.publish();
         }
     }
 
     pub fn create(&self, request: CreateSession) -> Result<SessionInfo, SessionError> {
+        let _lifecycle = lock(&self.inner.lifecycle);
         self.create_for_agent(request, None, None)
     }
 
@@ -120,9 +222,18 @@ impl SessionManager {
             Some(id) => provider.resume_session(&launch, id)?,
             None => provider.new_session(&launch)?,
         };
-        let attention = provider.attention_setup(id);
-        spec.args.extend(attention.args);
-        spec.env.extend(attention.env);
+        if let (Some(hooks), Some(_)) = (self.inner.hooks.get(), &agent_id) {
+            let setup = provider.attention_setup(&hooks.command);
+            spec.args.splice(0..0, setup.args);
+            spec.env.extend(setup.env);
+            spec.env
+                .push((ENDPOINT_VAR.into(), hooks.listener.endpoint().into()));
+            spec.env.push((SESSION_VAR.into(), id.to_string()));
+        }
+        let attention = Arc::new(Mutex::new(Tracker::default()));
+        let observer = agent_id.clone().map(|agent| {
+            output_observer(Arc::downgrade(&self.inner), id, agent, attention.clone())
+        });
 
         let status = Arc::new(Mutex::new(SessionStatus::Running));
         let stop_requested = Arc::new(AtomicBool::new(false));
@@ -156,6 +267,7 @@ impl SessionManager {
                 env: spec.env,
                 cwd: spec.cwd,
                 size: request.size,
+                observer,
             },
             on_exit,
         )?;
@@ -172,6 +284,7 @@ impl SessionManager {
             cwd: cwd.display().to_string(),
             pid: term.pid(),
             status: SessionStatus::Running,
+            attention: None,
             started_at_ms: now_ms(),
         };
         let entry = Arc::new(Entry {
@@ -179,6 +292,7 @@ impl SessionManager {
             info,
             status,
             stop_requested,
+            attention,
             term,
         });
         let info = entry.snapshot();
@@ -301,6 +415,98 @@ impl Inner {
         self.events.sessions_changed(self.list());
     }
 
+    fn is_focused(&self, agent: &str) -> bool {
+        lock(&self.focus).is(agent)
+    }
+
+    /// A hook event or fallback signal for a session (D37).
+    fn raise(&self, id: SessionId, reason: AttentionReason, message: Option<String>) {
+        let Some(entry) = lock(&self.sessions).get(&id).cloned() else {
+            return;
+        };
+        let Some(agent) = entry.info.agent_id.as_deref() else {
+            return;
+        };
+        if *lock(&entry.status) != SessionStatus::Running {
+            return;
+        }
+        let settings = match self.store.settings() {
+            Ok(settings) => settings.notifications,
+            Err(e) => {
+                tracing::warn!(error = %e, "reading notification settings failed");
+                return;
+            }
+        };
+        if reason == AttentionReason::Bell && !settings.bell {
+            return;
+        }
+        let focused = self.is_focused(agent);
+        let raised = lock(&entry.attention).raise(
+            reason,
+            message.clone(),
+            focused,
+            Instant::now(),
+            now_ms(),
+        );
+        self.after_raise(&entry, raised, settings.enabled);
+    }
+
+    fn after_raise(&self, entry: &Entry, raised: Raised, notifications: bool) {
+        let Raised::Changed { notify } = raised else {
+            return;
+        };
+        tracing::info!(session = entry.info.id, "session needs attention");
+        self.publish();
+        if notify && notifications {
+            self.notify(entry);
+        }
+    }
+
+    fn notify(&self, entry: &Entry) {
+        let Some(agent_id) = entry.info.agent_id.as_deref() else {
+            return;
+        };
+        let Some(attention) = lock(&entry.attention).current().cloned() else {
+            return;
+        };
+        match self.store.agent(agent_id) {
+            Ok(Some(agent)) if agent.notifications_enabled => self.events.notify(Notification {
+                agent_id: agent.id,
+                title: agent.name,
+                body: Notification::body_for(attention.reason, attention.message.as_deref()),
+            }),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(error = %e, "reading agent for notification failed"),
+        }
+    }
+
+    /// Raises `Quiet` for sessions whose unfocused output has gone silent.
+    fn tick(&self) {
+        let entries: Vec<_> = lock(&self.sessions).values().cloned().collect();
+        if entries.is_empty() {
+            return;
+        }
+        let Ok(settings) = self.store.settings().map(|s| s.notifications) else {
+            return;
+        };
+        for entry in entries {
+            let Some(agent) = entry.info.agent_id.as_deref() else {
+                continue;
+            };
+            if *lock(&entry.status) != SessionStatus::Running {
+                continue;
+            }
+            let focused = self.is_focused(agent);
+            let raised = lock(&entry.attention).tick(
+                focused,
+                settings.quiet_after(),
+                Instant::now(),
+                now_ms(),
+            );
+            self.after_raise(&entry, raised, settings.enabled);
+        }
+    }
+
     fn remove(&self, id: SessionId) {
         let removed = lock(&self.sessions).remove(&id);
         if removed.is_some() {
@@ -312,9 +518,14 @@ impl Inner {
 
 impl Entry {
     fn snapshot(&self) -> SessionInfo {
+        let status = *lock(&self.status);
         SessionInfo {
             title: lock(&self.title).clone(),
-            status: *lock(&self.status),
+            status,
+            // Stopping and exited are shown as such; attention applies to running sessions.
+            attention: (status == SessionStatus::Running)
+                .then(|| lock(&self.attention).current().cloned())
+                .flatten(),
             ..self.info.clone()
         }
     }
@@ -328,6 +539,34 @@ impl Entry {
         *status = SessionStatus::Stopping;
         self.stop_requested.store(true, Ordering::SeqCst);
         true
+    }
+}
+
+/// Counts output for quiet detection and finds bells (D38). Runs on the PTY reader thread.
+fn output_observer(
+    inner: Weak<Inner>,
+    id: SessionId,
+    agent: String,
+    attention: Arc<Mutex<Tracker>>,
+) -> OutputObserver {
+    let mut bells = BellDetector::default();
+    Box::new(move |data: &[u8]| {
+        let Some(inner) = inner.upgrade() else { return };
+        let focused = inner.is_focused(&agent);
+        lock(&attention).output(data.len(), focused, Instant::now());
+        if bells.feed(data) > 0 {
+            inner.raise(id, AttentionReason::Bell, None);
+        }
+    })
+}
+
+fn attention_ticker(inner: Weak<Inner>) {
+    loop {
+        thread::sleep(ATTENTION_TICK);
+        match inner.upgrade() {
+            Some(inner) => inner.tick(),
+            None => return,
+        }
     }
 }
 

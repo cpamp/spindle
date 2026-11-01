@@ -1,7 +1,14 @@
-//! Claude Code 2.1.316: interactive --session-id UUID, --resume UUID.
-use super::{LaunchRequest, LaunchSpec, Provider, ProviderError, SessionIdSupport};
+//! Claude Code 2.1.316: interactive --session-id UUID, --resume UUID; attention hooks through
+//! `--settings <file>` (D36).
+use super::{
+    AttentionSetup, HookCommand, LaunchRequest, LaunchSpec, Provider, ProviderError,
+    SessionIdSupport,
+};
 use crate::domain::ProviderId;
-use std::path::PathBuf;
+use crate::notifications::hook::SUBCOMMAND;
+use std::path::{Path, PathBuf};
+
+const HOOKS_FILE: &str = "claude-hooks.json";
 
 pub struct ClaudeCode;
 
@@ -74,4 +81,31 @@ impl Provider for ClaudeCode {
     fn session_id_support(&self) -> SessionIdSupport {
         SessionIdSupport::Assigned
     }
+    /// A file rather than inline JSON: `claude.cmd` shims can't receive `"` (D7).
+    fn attention_setup(&self, hooks: &HookCommand) -> AttentionSetup {
+        let path = hooks.config_dir.join(HOOKS_FILE);
+        let settings = hook_settings(&hooks.program).to_string();
+        if let Err(e) = super::write_if_changed(&path, &settings) {
+            tracing::warn!(error = %e, "couldn't write Claude Code hook settings; attention hooks off");
+            return AttentionSetup::default();
+        }
+        AttentionSetup {
+            args: vec!["--settings".into(), path.to_string_lossy().into_owned()],
+            ..AttentionSetup::default()
+        }
+    }
+}
+
+/// Exec-form hooks (no shell, so no quoting) for every `Notification` and for `Stop`. Claude
+/// Code adds these to the user's own hooks.
+pub fn hook_settings(program: &Path) -> serde_json::Value {
+    let hooks = serde_json::json!([{
+        "hooks": [{
+            "type": "command",
+            "command": program,
+            "args": [SUBCOMMAND, "claude"],
+            "timeout": 10,
+        }]
+    }]);
+    serde_json::json!({ "hooks": { "Notification": hooks, "Stop": hooks } })
 }

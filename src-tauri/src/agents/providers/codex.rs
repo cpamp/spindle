@@ -1,6 +1,11 @@
 //! Codex 0.159.2: interactive resume by UUID; no reliable interactive launch-ID channel.
-use super::{LaunchRequest, LaunchSpec, Provider, ProviderError, SessionIdSupport};
+//! Turn completion reaches the app through a per-session `-c notify=[…]` override (D36).
+use super::{
+    AttentionSetup, HookCommand, LaunchRequest, LaunchSpec, Provider, ProviderError,
+    SessionIdSupport,
+};
 use crate::domain::ProviderId;
+use crate::notifications::hook::SUBCOMMAND;
 use std::path::PathBuf;
 
 pub struct Codex;
@@ -64,5 +69,22 @@ impl Provider for Codex {
     /// Resume works by UUID, but the ID must come from the user (D21, D27).
     fn session_id_support(&self) -> SessionIdSupport {
         SessionIdSupport::Manual
+    }
+    /// TOML literal strings, so the argument has no `"` and survives `codex.cmd` (D7).
+    fn attention_setup(&self, hooks: &HookCommand) -> AttentionSetup {
+        let program = hooks.program.to_string_lossy();
+        if program.contains(['\'', '\n', '\r']) {
+            tracing::warn!(
+                "the app's path can't be written as a TOML literal string; Codex notify off"
+            );
+            return AttentionSetup::default();
+        }
+        AttentionSetup {
+            args: vec![
+                "-c".into(),
+                format!("notify=['{program}','{SUBCOMMAND}','codex']"),
+            ],
+            ..AttentionSetup::default()
+        }
     }
 }

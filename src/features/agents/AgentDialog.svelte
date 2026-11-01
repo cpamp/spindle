@@ -14,6 +14,7 @@
   let args = $state(joinArgs(initial?.extraArgs ?? []));
   let env = $state(formatEnv(initial?.envOverrides ?? {}));
   let sessionId = $state(initial?.lastProviderSessionId ?? "");
+  let notifications = $state(initial?.notificationsEnabled ?? true);
   const info = $derived(treeStore.provider(provider));
   const workspace = $derived(treeStore.tree.workspaces.find((w) => w.id === workspaceId));
 
@@ -24,7 +25,13 @@
       extraArgs: splitArgs(args),
       envOverrides: parseEnv(env),
     };
-    if (initial) await updateAgent(initial.id, { ...common, lastProviderSessionId: sessionId.trim() || null });
+    if (initial) {
+      await updateAgent(initial.id, {
+        ...common,
+        lastProviderSessionId: sessionId.trim() || null,
+        notificationsEnabled: notifications,
+      });
+    }
     else await createAgent({ ...common, provider, workspaceId });
     await treeStore.refresh();
   }
@@ -53,6 +60,9 @@
         {info.displayName} doesn't report its session ID to the app. Enter a conversation's ID (a UUID) to enable Resume.
       {/if}
     </p>
+  {/if}
+  {#if initial}
+    <label class="check"><input type="checkbox" bind:checked={notifications} /> OS notifications when this agent needs attention</label>
   {/if}
   <p class="hint">Runs in {workspace?.path}. Changes apply to the next start.</p>
 </FormDialog>

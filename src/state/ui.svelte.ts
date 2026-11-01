@@ -16,6 +16,8 @@ export type DialogSpec =
   | { kind: "agent"; workspaceId: string; agent?: Agent }
   | { kind: "rename"; target: RenameTarget }
   | { kind: "delete"; target: DeleteTarget }
+  | { kind: "remove-worktree"; workspace: Workspace }
+  | { kind: "prune-worktrees"; projectId: string; paths: string[] }
   | { kind: "settings" };
 
 export type RenameTarget =
@@ -37,6 +39,7 @@ export interface MenuSpec {
 
 class UiStore {
   /** Kept across webview reloads and app restarts; agent IDs are stable. */
+  selectedWorkspaceId = $state<string | null>(null);
   selectedAgentId = $state<string | null>(readStorage("local", SELECTED_KEY));
   readonly collapsed = new SvelteSet<string>(parseList(readStorage("local", COLLAPSED_KEY)));
   dialog = $state<DialogSpec | null>(null);
@@ -45,8 +48,20 @@ class UiStore {
   error = $state<string | null>(null);
 
   select(agentId: string | null): void {
+    this.selectedWorkspaceId = null;
     this.selectedAgentId = agentId;
     writeStorage("local", SELECTED_KEY, agentId);
+  }
+
+  selectWorkspace(id: string): void {
+    this.select(null);
+    this.selectedWorkspaceId = id;
+  }
+
+  /** Expands the given tree nodes (ancestors of something to show). */
+  reveal(nodeIds: (string | null)[]): void {
+    for (const id of nodeIds) if (id) this.collapsed.delete(id);
+    writeStorage("local", COLLAPSED_KEY, JSON.stringify([...this.collapsed]));
   }
 
   toggle(nodeId: string): void {

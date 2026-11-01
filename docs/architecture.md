@@ -1,4 +1,4 @@
-# Architecture (Phase 3)
+# Architecture (Phase 5)
 
 ## Module layout
 
@@ -10,8 +10,16 @@ src-tauri/src/
   agents/
     configuration.rs    agent create/update/start(new|resume)/remove; settings
     hierarchy.rs        project/feature/workspace operations; reconciliation
+    worktrees.rs        Git + saved workspace coordination under the lifecycle lock
     session_manager.rs  owns the Store and all running sessions; attach/input/resize/stop/close
     providers/          Provider trait + registry; custom.rs, claude.rs, codex.rs
+  git/                sole argument-array Git process boundary; porcelain parsers and DTOs
+  notifications/
+    events.rs           provider hook payloads → normalized attention events (pure parsers)
+    hook.rs             `attention-hook` helper: run by provider hooks, forwards over IPC
+    attention.rs        per-session attention tracker (raise/clear/quiet/debounce; pure)
+    bell.rs             BEL detector that skips OSC/DCS string terminators
+    toast.rs            Windows toasts with click activation
   terminal/
     scrollback.rs       byte ring buffer with absolute offsets
     session.rs          spawn a PTY + child, reader/writer/waiter/flusher threads
@@ -20,13 +28,15 @@ src-tauri/src/
   platform/
     exe.rs              executable resolution (PATH + PATHEXT), .cmd/.bat launch wrapping
     process_tree.rs     Job Object (Windows) / process group (Unix) per session
+    ipc.rs              local one-message IPC: named pipe (Windows) / Unix socket
   commands/           thin #[tauri::command] layer; maps module errors to messages
 src/
   services/           typed wrappers over Tauri commands + frame decoding
   state/              Svelte 5 rune stores: saved tree, sessions, settings, UI (selection, dialogs)
   terminal/           TerminalView.svelte (one xterm.js instance) + attach logic
   features/projects/  sidebar tree, project/feature/rename/delete dialogs, tree building
-  features/workspaces/ workspace dialog
+  features/workspaces/ workspace dialog (folder, create worktree, import worktree)
+  features/git/       workspace Git panel, changed-file list, removal and prune dialogs
   features/agents/    agent panel (Resume / New session / Stop), agent dialog, start options
   features/settings/  settings dialog (provider paths, terminal font)
   features/sessions/  argument parsing and status formatting
@@ -135,7 +145,8 @@ SessionManager
 - **Guards.** Every mutation that depends on run state holds the lifecycle lock: deleting a
   project or workspace, moving a folder, deleting an agent, starting. The lock is held from the
   "nothing running" check through the database write, so a concurrent start can't slip in between.
-  Deletes remove database rows and finished terminals only, never files.
+  Hierarchy deletes remove database rows and finished terminals only, never files. Phase 4 adds
+  a separate, explicitly confirmed Git worktree removal operation (below).
 - **Start / resume.** `start_agent(id, new|resume)` reads the agent, its workspace (folder must
   exist), and provider paths from settings. It calls `Provider::new_session` or `resume_session`,
   spawns, and then saves the session ID the spawn reported: Claude's assigned UUID, the resumed ID,
@@ -144,3 +155,69 @@ SessionManager
   when it can't.
 - **Settings** are JSON sections (`provider_paths`, `terminal`) with per-field defaults. The
   terminal view applies font changes live and refits, which resizes the PTY.
+
+
+## Git and worktree lifecycle (Phase 4)
+
+`commands/git.rs` dispatches blocking work to Tauri's blocking pool. `agents/worktrees.rs` coordinates
+Git with SQLite and session guards. Reads share the lifecycle lock with mutations, avoiding
+Windows cwd handle conflicts between status and removal. `git/` alone spawns Git, with argument arrays and no shell.
+It parses NUL-delimited porcelain worktree/status output, including rename source paths,
+untracked/conflicted files, detached/unborn HEAD and upstream counts. Git absence and repository
+errors are visible; ordinary non-repo projects still support plain workspaces and agents.
+
+Create validates the project, optional feature, literal branch and unused destination, runs Git,
+then saves a `worktree` workspace. Import verifies that the directory is a linked worktree in the
+project's Git repository. Git failure leaves records untouched; a save failure after creation keeps
+the worktree and explains how to import it. Settings persist an optional worktree base directory.
+
+Removal is distinct from database-only Forget. The preview includes ignored files as well as
+tracked/untracked changes. Submission takes the lifecycle lock, verifies the reviewed status/HEAD,
+checks all running/stopping sessions by physical cwd (also across project aliases), and rejects
+main, bare, missing or locked trees. `--force` needs explicit file-deletion consent; branch `-D`
+needs separate unmerged-commit consent. Git removes first, then saved records/finished terminals
+are removed. Optional branch-deletion failure becomes a warning; it does not pretend the worktree
+still exists. Filesystem and SQLite changes cannot form one atomic transaction, and external
+programs can still edit files; failures are surfaced rather than rolling back by deleting data.
+
+The frontend's selected workspace (or selected agent's workspace) drives the Git panel. It refreshes
+on selection, focus and demand, never on a polling timer. Externally missing worktree registrations
+are offered for explicit prune; the backend rechecks the reviewed paths, skips locked entries and
+checks live sessions before pruning. Saved workspaces/agents remain visible as missing afterward.
+
+
+## Attention and notifications (Phase 5)
+
+```
+Claude hook (Notification, Stop) ──┐
+Codex notify (turn complete) ──────┴─→ agent-organizer.exe attention-hook ──→ named pipe ──┐
+PTY output → BEL detector, unfocused byte count; 1 s ticker → quiet ───────────────────────┤
+                                                                                           ▼
+                                          SessionManager: per-session Tracker + focus + settings
+                                            ├─ SessionInfo.attention → sessions-changed → sidebar badges
+                                            └─ notify → Windows toast → click → focus window,
+                                                                         emit attention-activate → select agent
+```
+
+- **Setup.** At startup `lib.rs` calls `SessionManager::enable_attention_hooks(current_exe, <data>/attention)`.
+  This starts the IPC listener. Each agent session then gets `AGENT_ORGANIZER_ENDPOINT` and
+  `AGENT_ORGANIZER_SESSION` in its environment, plus the provider's `attention_setup` arguments
+  prepended: Claude `--settings <data>/attention/claude-hooks.json`; Codex
+  `-c notify=['<exe>','attention-hook','codex']`. Nothing outside the app's data folder is written
+  (decisions D35–D36).
+- **Helper.** `main` checks for `attention-hook` before starting Tauri. It parses the provider payload
+  (stdin for Claude, last argument for Codex) into `{session, reason, message}`, sends one JSON
+  message, prints nothing and exits 0.
+- **State.** Each session entry owns a `Tracker` (shared with its PTY output observer). Raising
+  ignores the focused agent, never lets a fallback replace a hook event, and returns whether a
+  notification is due (entering attention or fallback→hook, at most once per 10 s per session).
+  `set_focus(window_focused, agent_id)` comes from the UI on selection and window focus changes,
+  and clears the focused agent. Snapshots show attention only while `running`.
+- **Fallbacks.** The PTY reader passes each chunk to an observer that counts unfocused bytes and
+  feeds a BEL detector. A 1 s ticker raises `quiet` after ≥ 4 KiB of unfocused output followed by
+  `quietSeconds` of silence. Bytes are never interpreted as text.
+- **Notifications.** `SessionManager` checks the global `notifications.enabled` setting and the
+  agent's `notificationsEnabled`, then calls `SessionEvents::notify`. The Tauri implementation
+  shows a WinRT toast. Its click handler restores and focuses the main window and emits
+  `attention-activate`; the page expands the tree to that agent and selects it, and the focus
+  report then clears the attention.

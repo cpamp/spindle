@@ -4,8 +4,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{StorageError, Store};
 use crate::domain::{
-    Agent, AppSettings, Feature, Project, ProviderId, ProviderSettings, TerminalSettings, Tree,
-    Workspace, WorkspaceKind,
+    Agent, AppSettings, Feature, NotificationSettings, Project, ProviderId, ProviderSettings,
+    TerminalSettings, Tree, Workspace, WorkspaceKind,
 };
 
 type Result<T> = std::result::Result<T, StorageError>;
@@ -18,6 +18,7 @@ const AGENT_COLUMNS: &str = "id, name, provider, workspace_id, executable, extra
 
 const PROVIDER_PATHS_KEY: &str = "provider_paths";
 const TERMINAL_KEY: &str = "terminal";
+const NOTIFICATIONS_KEY: &str = "notifications";
 
 fn project_row(row: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -378,8 +379,10 @@ impl Store {
     pub fn settings(&self) -> Result<AppSettings> {
         let conn = self.conn();
         Ok(AppSettings {
+            worktree_location: read_setting::<Option<String>>(&conn, "worktree_location")?,
             provider_paths: read_setting::<ProviderSettings>(&conn, PROVIDER_PATHS_KEY)?,
             terminal: read_setting::<TerminalSettings>(&conn, TERMINAL_KEY)?,
+            notifications: read_setting::<NotificationSettings>(&conn, NOTIFICATIONS_KEY)?,
         })
     }
 
@@ -387,8 +390,10 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         for (key, value) in [
+            ("worktree_location", json(&settings.worktree_location)),
             (PROVIDER_PATHS_KEY, json(&settings.provider_paths)),
             (TERMINAL_KEY, json(&settings.terminal)),
+            (NOTIFICATIONS_KEY, json(&settings.notifications)),
         ] {
             tx.execute(
                 "INSERT INTO settings (key, value) VALUES (?1, ?2)
@@ -632,6 +637,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(store.settings().unwrap(), AppSettings::default());
         let settings = AppSettings {
+            worktree_location: None,
             provider_paths: ProviderSettings {
                 claude_code: Some(r"C:\Program Files\claude\claude.exe".into()),
                 codex: None,
@@ -639,6 +645,11 @@ mod tests {
             terminal: TerminalSettings {
                 font_family: "Consolas".into(),
                 font_size: 15,
+            },
+            notifications: NotificationSettings {
+                enabled: false,
+                bell: false,
+                quiet_seconds: 0,
             },
         };
         store.set_settings(&settings).unwrap();

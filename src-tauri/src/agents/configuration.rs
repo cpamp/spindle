@@ -8,7 +8,8 @@ use super::providers::LaunchRequest;
 use super::session_manager::lock;
 use super::{CreateSession, SessionError, SessionManager};
 use crate::domain::{
-    Agent, AppSettings, ProviderId, ProviderSettings, SessionInfo, SessionStatus, TerminalSettings,
+    Agent, AppSettings, NotificationSettings, ProviderId, ProviderSettings, SessionInfo,
+    SessionStatus, TerminalSettings,
 };
 use crate::terminal::TermSize;
 use serde::Deserialize;
@@ -34,6 +35,8 @@ pub struct AgentUpdate {
     pub env_overrides: BTreeMap<String, String>,
     /// Lets the user enter an ID the app can't capture itself (Codex), or clear it.
     pub last_provider_session_id: Option<String>,
+    /// OS notifications for this agent (badges are always shown).
+    pub notifications_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -140,6 +143,7 @@ impl SessionManager {
         agent.extra_args = update.extra_args;
         agent.env_overrides = update.env_overrides;
         agent.last_provider_session_id = session_id;
+        agent.notifications_enabled = update.notifications_enabled;
         self.inner.store.update_agent(&agent)?;
         for entry in lock(&self.inner.sessions).values() {
             if entry.info.agent_id.as_deref() == Some(id) {
@@ -255,7 +259,21 @@ impl SessionManager {
                 TerminalSettings::FONT_SIZES.end()
             )));
         }
+        if settings.notifications.quiet_seconds > NotificationSettings::MAX_QUIET_SECONDS {
+            return Err(SessionError::Configuration(format!(
+                "Quiet detection must be between 0 (off) and {} seconds.",
+                NotificationSettings::MAX_QUIET_SECONDS
+            )));
+        }
+        let worktree_location = path(settings.worktree_location);
+        if worktree_location
+            .as_ref()
+            .is_some_and(|p| !std::path::Path::new(p).is_absolute())
+        {
+            return Err(invalid("Enter a full path for the worktree base folder."));
+        }
         let settings = AppSettings {
+            worktree_location,
             provider_paths: ProviderSettings {
                 claude_code: path(settings.provider_paths.claude_code),
                 codex: path(settings.provider_paths.codex),
@@ -264,6 +282,7 @@ impl SessionManager {
                 font_family,
                 font_size: settings.terminal.font_size,
             },
+            notifications: settings.notifications,
         };
         self.inner.store.set_settings(&settings)?;
         Ok(settings)

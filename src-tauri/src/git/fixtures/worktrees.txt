@@ -1,0 +1,9 @@
+worktree /fixture with spaces/repo\0
+HEAD f538a78fe0cebd4ddfa32197bd21bac632a0c946\0
+branch refs/heads/main\0
+\0
+worktree /fixture with spaces/linked tree\0
+HEAD f538a78fe0cebd4ddfa32197bd21bac632a0c946\0
+branch refs/heads/feature/slash\0
+locked\0
+\0

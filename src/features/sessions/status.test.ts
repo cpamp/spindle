@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { statusLabel } from "./status";
+import { attentionLabel, statusLabel } from "./status";
 
 describe("statusLabel", () => {
   it("labels each state", () => {
@@ -9,5 +9,19 @@ describe("statusLabel", () => {
     expect(statusLabel({ state: "exited", code: 0xc000013a, stopped: false })).toBe("exited (0xC000013A)");
     expect(statusLabel({ state: "exited", code: 1, stopped: true })).toBe("stopped");
     expect(statusLabel({ state: "exited", code: null, stopped: false })).toBe("exited");
+  });
+});
+
+describe("attentionLabel", () => {
+  it("describes hook events plainly and fallbacks as possibilities", () => {
+    const at = (reason: Parameters<typeof attentionLabel>[0]["reason"], message: string | null = null) =>
+      attentionLabel({ reason, message, strength: reason === "bell" || reason === "quiet" ? "fallback" : "hook", sinceMs: 0 });
+    expect(at("permission", "Claude needs your permission to use Bash")).toBe(
+      "needs permission: Claude needs your permission to use Bash",
+    );
+    expect(at("turn_complete")).toBe("finished its turn");
+    expect(at("input")).toBe("waiting for input");
+    expect(at("bell")).toBe("rang the bell — may need attention");
+    expect(at("quiet")).toBe("went quiet — may be waiting");
   });
 });

@@ -44,6 +44,48 @@ pub enum SessionStatus {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionReason {
+    /// The CLI is asking for permission (Claude Code `permission_prompt`).
+    Permission,
+    /// The CLI is waiting for other input (idle prompt, a question).
+    Input,
+    /// The agent finished its turn.
+    TurnComplete,
+    /// Fallback: the terminal bell rang.
+    Bell,
+    /// Fallback: output went quiet after unfocused activity.
+    Quiet,
+}
+
+/// Confirmed provider events outrank best-effort terminal signals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Strength {
+    Fallback,
+    Hook,
+}
+
+impl AttentionReason {
+    pub fn strength(self) -> Strength {
+        match self {
+            Self::Permission | Self::Input | Self::TurnComplete => Strength::Hook,
+            Self::Bell | Self::Quiet => Strength::Fallback,
+        }
+    }
+}
+
+/// Why a running session needs the user (Spec §7). Runtime only, never saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Attention {
+    pub reason: AttentionReason,
+    pub strength: Strength,
+    pub message: Option<String>,
+    pub since_ms: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
@@ -58,6 +100,8 @@ pub struct SessionInfo {
     pub cwd: String,
     pub pid: Option<u32>,
     pub status: SessionStatus,
+    /// Set while a running session needs the user.
+    pub attention: Option<Attention>,
     pub started_at_ms: u64,
 }
 
@@ -177,11 +221,42 @@ impl TerminalSettings {
     pub const FONT_SIZES: std::ops::RangeInclusive<u16> = 6..=40;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct NotificationSettings {
+    /// OS notifications for every agent; badges are always shown.
+    pub enabled: bool,
+    /// Treat the terminal bell as a (weak) attention signal.
+    pub bell: bool,
+    /// Output silence after unfocused activity that counts as a (weak) signal; 0 disables.
+    pub quiet_seconds: u32,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bell: true,
+            quiet_seconds: 20,
+        }
+    }
+}
+
+impl NotificationSettings {
+    pub const MAX_QUIET_SECONDS: u32 = 3600;
+
+    pub fn quiet_after(&self) -> Option<std::time::Duration> {
+        (self.quiet_seconds > 0).then(|| std::time::Duration::from_secs(self.quiet_seconds.into()))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
+    pub worktree_location: Option<String>,
     pub provider_paths: ProviderSettings,
     pub terminal: TerminalSettings,
+    pub notifications: NotificationSettings,
 }
 
 /// What the UI needs to know about a provider without hard-coding it.

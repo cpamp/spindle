@@ -11,8 +11,11 @@
   import RenameDialog from "./features/projects/RenameDialog.svelte";
   import Sidebar from "./features/projects/Sidebar.svelte";
   import SettingsDialog from "./features/settings/SettingsDialog.svelte";
+  import GitPanel from "./features/git/GitPanel.svelte";
+  import RemoveWorktreeDialog from "./features/git/RemoveWorktreeDialog.svelte";
+  import PruneDialog from "./features/git/PruneDialog.svelte";
   import WorkspaceDialog from "./features/workspaces/WorkspaceDialog.svelte";
-  import { errorMessage, isLive, quitApp } from "./services/sessions";
+  import { errorMessage, isLive, onAttentionActivate, quitApp, setAttentionFocus } from "./services/sessions";
   import { sessionStore } from "./state/sessions.svelte";
   import { settingsStore } from "./state/settings.svelte";
   import { treeStore } from "./state/tree.svelte";
@@ -22,12 +25,34 @@
   let confirmingQuit = $state(false);
   let quitting = $state(false);
   let quitError = $state<string | null>(null);
+  let windowFocused = $state(document.hasFocus());
 
   const liveSessions = $derived(sessionStore.sessions.filter(isLive));
   const selected = $derived(treeStore.tree.agents.find((a) => a.id === ui.selectedAgentId));
 
+  const selectedWorkspace = $derived(treeStore.tree.workspaces.find((w) => w.id === (selected?.workspaceId ?? ui.selectedWorkspaceId)));
+
+  // The backend flags only agents the user isn't looking at, and clears one when it is focused.
+  $effect(() => {
+    void setAttentionFocus(windowFocused, ui.selectedAgentId).catch(() => {});
+  });
+
+  /** A notification was clicked: show and select its agent. */
+  function revealAgent(agentId: string) {
+    const agent = treeStore.tree.agents.find((a) => a.id === agentId);
+    const workspace = treeStore.tree.workspaces.find((w) => w.id === agent?.workspaceId);
+    if (!agent || !workspace) return;
+    ui.reveal([workspace.projectId, workspace.featureId, workspace.id]);
+    ui.select(agent.id);
+    windowFocused = document.hasFocus() || windowFocused;
+  }
+
   onMount(() => {
     const fail = (e: unknown) => (loadError = errorMessage(e));
+    const appWindow = getCurrentWindow();
+    void appWindow.isFocused().then((focused) => (windowFocused = focused));
+    const unlistenFocus = appWindow.onFocusChanged(({ payload }) => (windowFocused = payload));
+    const unlistenActivate = onAttentionActivate(revealAgent);
     treeStore.init().catch(fail);
     sessionStore.init().catch(fail);
     settingsStore.load().catch(fail);
@@ -44,6 +69,8 @@
     return () => {
       window.removeEventListener("focus", refresh);
       void unlisten.then((f) => f());
+      void unlistenFocus.then((f) => f());
+      void unlistenActivate.then((f) => f());
     };
   });
 
@@ -69,16 +96,21 @@
     {/if}
   </aside>
   <main>
-    {#if selected}
-      {#key selected.id}
-        <AgentPanel agent={selected} />
-      {/key}
-    {:else}
-      <div class="placeholder">
-        {treeStore.tree.agents.length > 0
-          ? "Select an agent."
-          : "Create a project, then add an agent to a workspace (right-click a workspace)."}
-      </div>
+    <div class="agent-area">
+      {#if selected}
+        {#key selected.id}
+          <AgentPanel agent={selected} />
+        {/key}
+      {:else}
+        <div class="placeholder">
+          {treeStore.tree.agents.length > 0
+            ? "Select an agent."
+            : "Create a project, then add an agent to a workspace (right-click a workspace)."}
+        </div>
+      {/if}
+    </div>
+    {#if selectedWorkspace}
+      {#key selectedWorkspace}<GitPanel workspace={selectedWorkspace} />{/key}
     {/if}
   </main>
 </div>
@@ -94,6 +126,8 @@
     {:else if d.kind === "agent"}<AgentDialog workspaceId={d.workspaceId} agent={d.agent} />
     {:else if d.kind === "rename"}<RenameDialog target={d.target} />
     {:else if d.kind === "delete"}<DeleteDialog target={d.target} />
+    {:else if d.kind === "remove-worktree"}<RemoveWorktreeDialog workspace={d.workspace} />
+    {:else if d.kind === "prune-worktrees"}<PruneDialog projectId={d.projectId} paths={d.paths} />
     {:else if d.kind === "settings"}<SettingsDialog />
     {/if}
   {/key}
@@ -126,9 +160,12 @@
     padding: 6px 12px;
   }
   main {
+    display: flex;
+    flex-direction: column;
     min-width: 0;
     min-height: 0;
   }
+  .agent-area { flex: 1; min-height: 0; }
   .placeholder {
     display: grid;
     place-items: center;

@@ -35,7 +35,7 @@ If a feature would require re-implementing something a CLI already does, don't b
 | PTY | `portable-pty` (ConPTY on Windows) |
 | Persistence | SQLite (`rusqlite` or `sqlx`) with migrations |
 | Git | `git` CLI, invoked with argument arrays, never shell strings |
-| OS notifications | `tauri-plugin-notification` |
+| OS notifications | `tauri-winrt-notification` on Windows (click activation; `tauri-plugin-notification` has no desktop click callback, decisions D40) |
 
 Add a dependency only when it removes real work, and record non-trivial ones in `docs/decisions.md`.
 

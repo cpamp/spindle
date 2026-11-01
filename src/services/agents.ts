@@ -35,6 +35,7 @@ export interface AgentUpdate {
   extraArgs: string[];
   envOverrides: Record<string, string>;
   lastProviderSessionId: string | null;
+  notificationsEnabled: boolean;
 }
 export type StartMode = "new" | "resume";
 
@@ -52,4 +53,5 @@ export const agentUpdate = (agent: Agent): AgentUpdate => ({
   extraArgs: agent.extraArgs,
   envOverrides: agent.envOverrides,
   lastProviderSessionId: agent.lastProviderSessionId,
+  notificationsEnabled: agent.notificationsEnabled,
 });
