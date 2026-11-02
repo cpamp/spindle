@@ -35,6 +35,7 @@ If a feature would require re-implementing something a CLI already does, don't b
 | PTY | `portable-pty` (ConPTY on Windows) |
 | Persistence | SQLite (`rusqlite` or `sqlx`) with migrations |
 | Git | `git` CLI, invoked with argument arrays, never shell strings |
+| Highlighted diffs | CodeMirror 6 with `@codemirror/merge`, read-only and loaded on demand |
 | OS notifications | `tauri-winrt-notification` on Windows (click activation; `tauri-plugin-notification` has no desktop click callback, decisions D40) |
 
 Add a dependency only when it removes real work, and record non-trivial ones in `docs/decisions.md`.
@@ -118,15 +119,18 @@ UI: attention badge on the agent with roll-ups on its workspace, feature, and pr
 - Workspace status: branch, ahead/behind when an upstream exists, changed files (`git status --porcelain=v2`). Refresh on focus and on demand; no constant polling.
 - Remove a worktree: refuse while any agent in it is running; show uncommitted and untracked changes and require explicit confirmation; never use `--force` without it. Optional branch deletion only if merged, unless explicitly confirmed.
 - Worktrees deleted outside the app: detect and offer `git worktree prune`; never run it automatically.
+- Review changes (Phase 8, `docs/phase8-plan.md`): uncommitted work or the whole branch, shown as standard `git diff` output or, in wide panes, as a highlighted diff. Refresh as above, plus when a provider hook reports a finished turn.
+- Git actions (Phase 8): stage, unstage, commit, check out a local branch, new branch, fetch, `pull --ff-only`, push. Never force. Confirm before a pull or checkout changes files under a running agent.
+- Send to agent (Phase 8): add a file and line reference to a running agent's prompt in the same workspace. Never submit it.
 
-Out of scope: commit, merge, rebase, push, PRs, diff viewers.
+Out of scope: per-agent diffs, editing files, discarding changes, merge, rebase, conflict resolution, stash, force push, amend, PRs, staging single hunks, IntelliSense.
 
 ## 9. UI
 
 - Left sidebar: tree of Project → (Feature) → Workspace → Agent, with status dots, attention badges, and context menus.
 - Main area: the focused terminal; optional split view of 2–4 panes (horizontal/vertical), layout remembered.
 - Dialogs: new project, new feature, new workspace (existing directory, existing worktree, or create worktree), new/edit agent.
-- Git panel for the selected workspace.
+- Git panel for the selected workspace, which opens a Changes pane alongside the terminals.
 - Settings: provider executable paths, worktree location, notifications, terminal font/size, theme (dark default).
 - Keyboard: switch agents (e.g. Ctrl+1..9, Ctrl+Tab), new agent, toggle split. Terminal keystrokes win while a terminal is focused.
 
@@ -151,4 +155,4 @@ Keep Unix-specific assumptions out of shared code so macOS/Linux can follow late
 
 ## 12. Later (not scheduled)
 
-Cursor Agent CLI; macOS/Linux verification; agents that survive app restarts (background daemon); richer Git tooling.
+Cursor Agent CLI; macOS/Linux verification; agents that survive app restarts (background daemon); Git tooling beyond Section 8.

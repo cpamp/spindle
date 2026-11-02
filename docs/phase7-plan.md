@@ -4,6 +4,9 @@ Design for optional, private, authenticated browser access to the desktop app's 
 worktrees, agents and terminals. This is a plan only; nothing here is implemented yet.
 Implementation follows in the sub-phases at the end, each with its own report.
 
+Phase 8 (`docs/phase8-plan.md`, review changes and basic Git) ships first, so this plan assumes its
+commands and its Changes pane exist.
+
 ## Goals
 
 The Tauri app's Rust backend hosts an optional HTTP/WebSocket server. The server calls
@@ -17,7 +20,8 @@ Feature list:
 
 1. Remote access can be turned on and off from the desktop.
 2. Private network access, with the network path provided by the user (see below).
-3. The same web interface as the desktop: projects, worktrees, agents and terminals.
+3. The same web interface as the desktop: projects, worktrees, agents, terminals and change
+   review, with a layout that works on a phone.
 4. Live terminals over authenticated WebSockets.
 5. Passkey login (WebAuthn): Windows Hello, Touch ID, Face ID, security keys.
 6. QR code pairing from the desktop.
@@ -459,10 +463,12 @@ checks.
 | `create_workspace`, `update_workspace` | every remote-admin command |
 | `create_worktree`, `import_worktree`, `project_git`, `workspace_git` | |
 | `stop_session`, `close_session` | |
+| `workspace_changes`, `file_patch`, `file_sides` | `stage_paths`, `unstage_paths`, `commit`, `switch_branch`, `create_branch`, `fetch`, `pull`, `push`, `cancel_git_operation` |
 
 As the trust-model decision says, the desktop-only column prevents accidents from a phone
-(destructive deletes, app settings) and keeps the remote-admin functions on the desktop. It
-isn't an execution boundary.
+(destructive deletes, app settings, Git changes) and keeps the remote-admin functions on the
+desktop. It isn't an execution boundary. Sending a reference to an agent (Phase 8) is terminal
+input, so it follows the control rules below and needs no command of its own.
 
 A Rust test checks that every command in `generate_handler!` is either allowlisted or marked
 desktop-only, so new commands can't slip through without a decision.
@@ -732,7 +738,27 @@ only the newest rows (about 10k).
     `Clear-Site-Data: "cache"`. It doesn't send `"storage"`, which would delete the device
     key.
 - **Hidden when remote:** `App.svelte` window close handling, quit, desktop-only settings
-  sections and destructive menu items. `FolderInput` falls back to a plain text field.
+  sections, destructive menu items and Git write actions. `FolderInput` falls back to a plain
+  text field.
+- **Phone layout.** The app has no responsive CSS today: no `@media` rules, and a fixed 280px
+  sidebar in `App.svelte`. A narrow window (820px or less) gets:
+  - **One pane at a time.** Split presets are hidden. Layout is already stored per browser, so a
+    phone doesn't change the desktop's arrangement.
+  - **A drawer sidebar** that opens from a button and closes when something is selected.
+  - **A menu button on each tree row.** The tree's actions are right-click only
+    (`oncontextmenu` in `Sidebar.svelte`), and phones have no right click. The row gets a visible
+    `⋯` button on touch screens. Long-press is avoided because it conflicts with text selection.
+  - **A one-line Git summary** in place of the 34vh Git panel. It opens the Changes pane, which
+    already defaults to Git output in a narrow pane (Phase 8), and CodeMirror doesn't download
+    unless the user asks for the highlighted view.
+  - **Readable terminals in viewer mode.** On a phone, a viewer keeps a readable font and scrolls
+    sideways instead of scaling the whole terminal to fit. Taking control fits the PTY to the
+    phone, as it does for any controller.
+  - **A key bar above the on-screen keyboard** while in control: Esc, Tab, Ctrl+C, arrows and
+    Enter, which phone keyboards lack or hide and agent CLIs need. It sends through the same input
+    path as typing, and uses `visualViewport` to stay above the keyboard.
+  - **Touch basics:** dialogs fit the screen width, nothing relies on hover, `pointer: coarse`
+    targets are at least 44px, and safe-area insets are respected.
 - **Desktop additions:**
   - a Remote access settings section: enable, bind, public origin with its RP-ID warning,
     proxy hops, timeouts and TLS files, with plain wording about the trust model and network
@@ -760,9 +786,10 @@ before any terminal is reachable.
    - The command allowlist, `spawn_blocking` with a concurrency limit, `config-changed` and
      optimistic concurrency.
    - The transport abstraction, the remote screens, reconnecting, and clean-up on logout.
+   - The phone layout, except for its terminal parts.
 3. **7c: terminals.** Origin-aware subscribers, WebSocket tickets and multiplexing, the
    attachment tables, the byte-bounded `WsSink`, slow-client disconnects, the control model,
-   size broadcasts and viewer mode.
+   size broadcasts and viewer mode, including the phone viewer and key bar.
 4. **7d: operations.** Tray and close-to-tray (the tray also gets Emergency disconnect),
    optional direct TLS, and docs: `architecture.md`, `decisions.md`, `testing.md` checklist,
    and moving remote access from SPEC §12 into the schedule.
@@ -851,6 +878,9 @@ These start the server on an ephemeral loopback port with real terminal sessions
   - Pairing and login work with Chromium's virtual WebAuthn authenticator, over CDP.
   - After a reload, the page gets its CSRF token from `/auth/session`.
   - A page cut off from the network clears itself once its local deadline passes.
+  - At 390×844 with touch emulation: the page never scrolls sideways; the drawer, tree row menus,
+    dialogs and Changes pane all work; and CodeMirror's chunk isn't requested until the highlighted
+    view is chosen.
 - `npm run check`, `npm run lint`, `npm run test`, `cargo fmt`,
   `cargo clippy -- -D warnings` and `cargo test`.
 
@@ -869,3 +899,5 @@ These start the server on an ephemeral loopback port with real terminal sessions
 7. Use Emergency disconnect. Agents should keep running, and remote access should stay off
    after restarting the app.
 8. Close the window and check that the tray keeps the app and server running.
+9. On a real phone: review a diff as Git output, send a hunk to an agent after taking control, add
+   a request using the on-screen keyboard and the key bar, and create an agent from a tree row menu.

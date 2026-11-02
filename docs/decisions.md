@@ -285,7 +285,7 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   argument arrays, suppresses console windows on Windows, removes inherited repository/index
   overrides, disables optional status locks and interactive credential prompts, and reports errors.
   Worktree lists use `--porcelain -z`; status uses `--porcelain=v2 --branch -z --untracked-files=all`.
-  Local branches come from `for-each-ref`. No fetch or network operation is added.
+  Local branches come from `for-each-ref`. No fetch or network operation is added (reversed by D46).
 - **Alternatives:** A Git library; shell commands; parsing human-readable output.
 - **Reason:** The spec requires the CLI. NUL records preserve spaces, tabs, newlines and Unicode
   paths, including both paths in a rename. Ahead/behind is local information from the upstream
@@ -541,3 +541,19 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
 - **Alternatives:** An HTML `<input type="file" webkitdirectory>` gives no real path in a
   webview. A custom Rust command around `rfd` would duplicate what the official plugin does.
 - **Reason:** Typing full paths was error-prone; the official plugin is small and permission-scoped.
+
+## Phase 8 plan (2026-11-01)
+
+### D46. Reverse the Git scope limit: review changes and basic Git actions, before Phase 7
+- **Decision:** Spec §8 no longer rules out commit, push and diff viewers, and D31's "no network
+  operation" no longer holds. In scope: viewing changes (uncommitted, or branch vs main), stage,
+  unstage, commit, checkout, new branch, fetch, `pull --ff-only`, push, and sending a file and line
+  reference to a running agent's prompt. Phase 8 ships before Phase 7. Phase 7 gains a phone layout,
+  and Git write commands start as desktop-only there. Design: `docs/phase8-plan.md`. Dependencies and
+  implementation decisions are recorded here as each sub-phase lands.
+- **Alternatives:** Per-agent diffs from working-tree snapshots, dropped to keep to what Git already
+  knows. In-app editing, language servers and discard, all considered and left out. Leaving Git to the
+  agents and terminals, which leaves no way to review what they did.
+- **Reason:** Reviewing and landing agents' work is part of organizing them, and doing it requires
+  leaving the app today. Merging, rebasing and resolving conflicts stay with the CLIs and terminals
+  (Spec §1).
