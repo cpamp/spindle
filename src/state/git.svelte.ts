@@ -15,7 +15,22 @@ class GitStore {
   operations = $state<GitOperation[]>([]);
   cancelling = $state<string[]>([]);
   reviewControls = $state.raw<ReviewControls | null>(null);
+  /** The last action's success, shown in the status bar. */
+  note = $state<string | null>(null);
+  private noteTimer: ReturnType<typeof setTimeout> | undefined;
   private generation = 0;
+
+  /** A success is old news soon, unlike a failure, which stays until dismissed. */
+  showNote(text: string) {
+    clearTimeout(this.noteTimer);
+    this.note = text;
+    this.noteTimer = setTimeout(() => (this.note = null), 8000);
+  }
+
+  clearNote() {
+    clearTimeout(this.noteTimer);
+    this.note = null;
+  }
 
   async refresh() {
     const version = ++this.generation;

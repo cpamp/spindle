@@ -1,6 +1,28 @@
 import { describe, expect, it } from "vitest";
 import type { SessionInfo, SessionStatus } from "../../services/sessions";
-import { attentionLabel, dotState, statusLabel } from "./status";
+import { attentionLabel, dotState, statusLabel, summarizeSessions } from "./status";
+
+describe("summarizeSessions", () => {
+  const session = (id: number, status: SessionStatus, sinceMs?: number) =>
+    ({ id, status, attention: sinceMs === undefined ? null : { reason: "input", strength: "hook", message: null, sinceMs } }) as SessionInfo;
+
+  it("counts live sessions and lists attention with the longest waiting first", () => {
+    const summary = summarizeSessions([
+      session(1, { state: "running" }, 20),
+      session(2, { state: "running" }, 10),
+      session(3, { state: "running" }),
+      session(4, { state: "stopping" }),
+    ]);
+    expect(summary.running).toBe(3);
+    expect(summary.stopping).toBe(1);
+    expect(summary.attention.map((s) => s.id)).toEqual([2, 1]);
+  });
+
+  it("ignores finished sessions, even with attention left on them", () => {
+    const summary = summarizeSessions([session(1, { state: "exited", code: 0, stopped: false }, 10)]);
+    expect(summary).toEqual({ running: 0, stopping: 0, attention: [] });
+  });
+});
 
 describe("statusLabel", () => {
   it("labels each state", () => {

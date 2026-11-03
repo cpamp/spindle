@@ -5,7 +5,7 @@ Organize agents by project, feature, and workspace; use Git worktrees, review di
 and keep multiple terminals visible in split panes. The app uses Tauri 2, Rust,
 Svelte 5, TypeScript, and xterm.js.
 
-Claude Code, Codex CLI, and custom commands run as separate local processes. Install
+Claude Code, Codex CLI, Cursor Agent, and custom commands run as separate local processes. Install
 and authenticate any provider CLI you want to use separately; the app does not
 bundle them or manage their accounts. Git features require `git` on `PATH`.
 
@@ -86,7 +86,7 @@ app, because terminals, persistence, and Git operations require the Rust backend
 Once the window opens:
 
 1. Create a project pointing to a local folder or Git repository.
-2. Choose its workspace and add a Claude Code, Codex, or custom-command agent.
+2. Choose its workspace and add a Claude Code, Codex, Cursor, or custom-command agent.
 3. Use **New session** to start it. For a simple shell, use a custom command such as
    `powershell.exe` on Windows or `/bin/bash` on Linux.
 

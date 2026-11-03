@@ -41,9 +41,8 @@
   let patchGeneration = 0;
   let message = $state(drafts[workspaceId] ?? "");
   /** A queued commit or network action; backend state also covers staging and filters. */
-  let acting = $state<string | null>(null);
+  let acting = $state(false);
   let actionError = $state<string | null>(null);
-  let actionNote = $state<string | null>(null);
   let confirming = $state<{ agents: string[] } | null>(null);
   // One at a time, in the order clicked: the backend refuses a second Git action in a work tree.
   let queue: Promise<unknown> = Promise.resolve();
@@ -61,7 +60,7 @@
   const added = $derived(files.reduce((sum, f) => sum + (f.added ?? 0), 0));
   const deleted = $derived(files.reduce((sum, f) => sum + (f.deleted ?? 0), 0));
   const operation = $derived(gitStore.operations.find((op) => op.workspaceId === workspaceId || op.path === changes?.repoRoot));
-  const busy = $derived(!!acting || !!operation);
+  const busy = $derived(acting || !!operation);
   const commitBlocked = $derived(busy || !message.trim() || !!changes?.conflicts);
 
   async function refresh() {
@@ -164,7 +163,8 @@
   }
 
   function toggleStaged(file: FileChange) {
-    actionError = actionNote = null;
+    actionError = null;
+    gitStore.clearNote();
     const staging = !isStaged(file);
     // Drawn at once. The refresh afterwards puts it right if Git disagreed.
     file.staged = staging ? "all" : "none";
@@ -172,34 +172,34 @@
     void act(() => (staging ? stagePaths : unstagePaths)(workspaceId, paths));
   }
 
-  async function longAction<T>(label: string, action: () => Promise<T>): Promise<T | undefined> {
-    actionError = actionNote = null;
+  async function longAction<T>(action: () => Promise<T>): Promise<T | undefined> {
+    actionError = null;
+    gitStore.clearNote();
     confirming = null;
-    acting = label;
+    acting = true;
     try {
       return await act(action);
     } finally {
-      acting = null;
+      acting = false;
     }
   }
 
   async function submitCommit() {
     const text = message;
-    const summary = await longAction("Committing…", () => commit(workspaceId, text));
+    const summary = await longAction(() => commit(workspaceId, text));
     if (summary === undefined) return;
     if (message === text) message = "";
-    actionNote = summary || "Committed.";
+    gitStore.showNote(`${workspace.name}: ${summary || "Committed."}`);
   }
 
   async function networkAction(action: "pull" | "push", confirmRunning = false) {
-    const labels = { pull: "Pulling…", push: "Pushing…" };
-    const result = await longAction(labels[action], async () => {
+    const result = await longAction(async () => {
       if (action === "pull") return pull(workspaceId, confirmRunning);
       await push(workspaceId);
       return { kind: "done" as const };
     });
     if (result?.kind === "agentsRunning") confirming = { agents: result.agents };
-    if (result?.kind === "done") actionNote = { pull: "Pulled.", push: "Pushed." }[action];
+    if (result?.kind === "done") gitStore.showNote(`${workspace.name}: ${{ pull: "Pulled.", push: "Pushed." }[action]}`);
   }
 
   function commitKey(event: KeyboardEvent) {
@@ -228,13 +228,6 @@
     untrack(() => {
       if (changes) void loadFile(selected);
     });
-  });
-
-  // A success is old news soon, unlike a failure, which stays until dismissed.
-  $effect(() => {
-    if (!actionNote) return;
-    const timer = setTimeout(() => (actionNote = null), 8000);
-    return () => clearTimeout(timer);
   });
 
   // Keyboard input follows the focused pane, as it does for terminals.
@@ -278,17 +271,6 @@
     </span>
   </header>
   {#if error}<p class="message error" role="alert">{error}</p>{/if}
-  {#if acting || operation}
-    <div class="message" role="status">
-      {acting ?? `${operation?.action}…`}
-      {#if operation}
-        <button disabled={gitStore.cancelling.includes(operation.id)} onclick={() => { if (operation) void gitStore.cancel(operation.id); }}>
-          {gitStore.cancelling.includes(operation.id) ? "Cancelling…" : "Cancel Git action"}
-        </button>
-      {/if}
-    </div>
-  {/if}
-  {#if actionNote}<p class="message note" role="status">{actionNote}</p>{/if}
   {#if actionError}
     <div class="message error action-error" role="alert">
       <code>{actionError}</code>
@@ -469,10 +451,6 @@
   }
   .fallback {
     color: var(--muted);
-  }
-  .note {
-    color: var(--ok);
-    overflow-wrap: anywhere;
   }
   .action-error {
     display: flex;

@@ -94,7 +94,7 @@ Providers:
 - **Custom command** — any executable + args. Used for shells and testing.
 - **Claude Code**
 - **Codex CLI**
-- *Cursor Agent CLI* — out of scope for now. The boundary must simply not preclude it.
+- **Cursor Agent CLI** — launched fresh, with fallback attention signals only (D57).
 
 Session resumption: where the installed CLI lets you set or read a session ID and resume by it, store it on the agent and offer "Resume" vs "New session". Where it can't be done reliably, launch fresh and say so in the UI.
 
@@ -134,6 +134,7 @@ Out of scope: per-agent diffs, editing files, discarding changes, merge, rebase,
 - Main area: the focused terminal; optional split view of 2–4 panes (horizontal/vertical), layout remembered.
 - Dialogs: new project, new feature, new workspace (existing directory, existing worktree, or create worktree), new/edit agent.
 - A thin strip switches between the Agents and Git tabs. The Git tab has the same collapsible project tree, where selecting a workspace shows its changes and optionally one of its agents beside them. Fetch is on the project, Pull and Push on the selected workspace.
+- A status bar always spans the bottom of the window: agents running, agents needing attention (click to jump to the longest waiting), running Git actions with Cancel, the last Git success, and the focused workspace's branch and changes.
 - Settings: provider executable paths, worktree location, notifications, terminal font/size, theme (dark default).
 - Keyboard: switch agents (e.g. Ctrl+1..9, Ctrl+Tab), new agent, toggle split. Terminal keystrokes win while a terminal is focused.
 
@@ -158,4 +159,4 @@ Keep Unix-specific assumptions out of shared code so macOS/Linux can follow late
 
 ## 12. Later (not scheduled)
 
-Cursor Agent CLI; macOS/Linux verification; agents that survive app restarts (background daemon); Git tooling beyond Section 8.
+macOS/Linux verification; agents that survive app restarts (background daemon); Git tooling beyond Section 8.

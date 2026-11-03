@@ -10,6 +10,7 @@
   let worktreeLocation = $state(current.worktreeLocation ?? "");
   let claudeCode = $state(current.providerPaths.claudeCode ?? "");
   let codex = $state(current.providerPaths.codex ?? "");
+  let cursor = $state(current.providerPaths.cursor ?? "");
   let fontFamily = $state(current.terminal.fontFamily);
   let fontSize = $state(current.terminal.fontSize);
   let notify = $state(current.notifications.enabled);
@@ -20,7 +21,7 @@
   async function submit() {
     await settingsStore.save({
       worktreeLocation: worktreeLocation || null,
-      providerPaths: { claudeCode: claudeCode || null, codex: codex || null },
+      providerPaths: { claudeCode: claudeCode || null, codex: codex || null, cursor: cursor || null },
       terminal: { fontFamily, fontSize },
       notifications: { enabled: notify, bell, quietSeconds },
       appearance: { theme },
@@ -33,6 +34,7 @@
     <legend>Provider executables</legend>
     <label>Claude Code<input bind:value={claudeCode} placeholder="claude (from PATH)" spellcheck="false" /></label>
     <label>Codex CLI<input bind:value={codex} placeholder="codex (from PATH)" spellcheck="false" /></label>
+    <label>Cursor Agent<input bind:value={cursor} placeholder="cursor-agent (from PATH)" spellcheck="false" /></label>
     <p class="hint">{platform.executableHint} Applies to the next start.</p>
   </fieldset>
   <FolderInput label="Worktree base folder" bind:value={worktreeLocation} placeholder="Default: sibling &lt;repo&gt;.worktrees folder" />

@@ -844,3 +844,39 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
 - **Reason:** The user's decision: the Git tab should work like the Agents tab, and fetching updates a
   whole repository rather than one workspace.
 
+### D57. Cursor Agent is a provider, without Resume or hooks
+- **Decision:** Add a Cursor provider that runs `cursor-agent` (or the path in Settings) in the
+  workspace folder. It starts fresh every time and uses only the bell and quiet attention signals.
+- **Details:** Options that would resume a chat, leave the foreground or change the folder are rejected
+  like the other CLIs' (`--resume`, `--continue`, `--print`, `--workspace`, `--worktree`).
+- **Alternatives:** Manual-ID Resume through `--resume <chatId>` and Cursor hooks. Both can follow once
+  they are tested against an installed CLI, as Claude Code's and Codex's were.
+- **Reason:** The user's decision to offer Cursor when creating an agent. No Cursor CLI was available
+  to verify against, and Spec §6 says to launch fresh where resuming can't be done reliably.
+
+### D58. The new-agent dialog leads with a generated name and provider tiles
+- **Decision:** The name starts as a generated `adjective-noun`, the provider is one of four square
+  tiles, and everything else sits behind an Advanced options link. Custom forces that section open.
+  Workspace rows gain Review changes and New agent buttons on hover, selection or keyboard focus.
+- **Details:**
+  - Names come from two word lists in `names.ts` and avoid names already in the tree when they can.
+  - Editing an agent starts with the section open, since that is why the dialog was opened.
+  - Leaving Custom with extra arguments or environment entries keeps the section open, because those
+    values are still submitted.
+- **Alternatives:** A name-generator package, which adds a dependency for a few lines and two lists.
+- **Reason:** The user's decision: creating an agent should take a click or two.
+
+
+### D59. Git progress lives in an always-visible status bar
+- **Decision:** A fixed-height bar spans the bottom of the window. It replaces the bar that appeared
+  above the panes and the progress and success rows in the Changes pane. Failures and the Pull
+  confirmation stay in the pane, because they need reading or a decision.
+- **Details:**
+  - Every Git write registers a backend operation, so the bar reads only that list. Staging also
+    registers one, which is why the old rows kept appearing and moving the panes.
+  - One action shows inline with Cancel. Several collapse to one button that opens a menu of Cancels,
+    so the height never changes.
+  - Success notes moved to `gitStore`, so a note survives switching workspace.
+  - The focused workspace's status reloads through `watchWorkspace`: no polling (D34, D47).
+- **Alternatives:** Reserving space above the panes, which spends height on something usually empty.
+- **Reason:** The user's decision: the popping-up bar was jarring.

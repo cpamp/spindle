@@ -3,6 +3,7 @@
 
 pub mod claude;
 pub mod codex;
+pub mod cursor;
 pub mod custom;
 
 use std::path::{Path, PathBuf};
@@ -100,6 +101,7 @@ impl ProviderRegistry {
                 Box::new(custom::CustomCommand),
                 Box::new(claude::ClaudeCode),
                 Box::new(codex::Codex),
+                Box::new(cursor::CursorAgent),
             ],
         }
     }
@@ -239,6 +241,7 @@ mod cli_tests {
         let support = |id| registry.get(id).session_id_support();
         assert_eq!(support(ProviderId::ClaudeCode), SessionIdSupport::Assigned);
         assert_eq!(support(ProviderId::Codex), SessionIdSupport::Manual);
+        assert_eq!(support(ProviderId::Cursor), SessionIdSupport::Unsupported);
         assert_eq!(support(ProviderId::Custom), SessionIdSupport::Unsupported);
         assert!(support(ProviderId::Codex).can_resume());
         assert!(!support(ProviderId::Custom).can_resume());
@@ -258,6 +261,16 @@ mod cli_tests {
             vec!["--no-daemon", "resume", &id, "--model", "two words"]
         );
         assert_eq!(resumed.provider_session_id, Some(id));
+    }
+    #[test]
+    fn cursor_passes_options_through_and_has_no_session_id() {
+        let request = request();
+        let fresh = cursor::CursorAgent.new_session(&request).unwrap();
+        assert_eq!(fresh.args, vec!["--model", "two words"]);
+        assert_eq!(fresh.provider_session_id, None);
+        assert_eq!(fresh.env, request.env);
+        assert_eq!(fresh.cwd, request.cwd);
+        assert!(cursor::CursorAgent.resume_session(&request, "x").is_err());
     }
     #[test]
     fn rejects_conflicting_session_and_directory_options() {
@@ -283,6 +296,19 @@ mod cli_tests {
                     "--cd",
                     "-Celsewhere",
                     "--worktree",
+                ],
+            ),
+            (
+                ProviderId::Cursor,
+                vec![
+                    "--resume=x",
+                    "--continue",
+                    "resume",
+                    "--print",
+                    "-pabc",
+                    "--workspace=x",
+                    "--worktree",
+                    "-w",
                 ],
             ),
         ] {
@@ -371,7 +397,11 @@ mod cli_tests {
     }
     #[test]
     fn provider_path_override_recovers_missing_path() {
-        for id in [ProviderId::ClaudeCode, ProviderId::Codex] {
+        for id in [
+            ProviderId::ClaudeCode,
+            ProviderId::Codex,
+            ProviderId::Cursor,
+        ] {
             let mut r = request();
             r.env = vec![(
                 "PATH".into(),

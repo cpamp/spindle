@@ -13,10 +13,11 @@ pub enum ProviderId {
     Custom,
     ClaudeCode,
     Codex,
+    Cursor,
 }
 
 impl ProviderId {
-    pub const ALL: [ProviderId; 3] = [Self::Custom, Self::ClaudeCode, Self::Codex];
+    pub const ALL: [ProviderId; 4] = [Self::Custom, Self::ClaudeCode, Self::Codex, Self::Cursor];
 
     /// The stored (and serialized) name.
     pub fn as_str(self) -> &'static str {
@@ -24,6 +25,7 @@ impl ProviderId {
             Self::Custom => "custom",
             Self::ClaudeCode => "claude_code",
             Self::Codex => "codex",
+            Self::Cursor => "cursor",
         }
     }
 
@@ -198,6 +200,7 @@ pub struct Tree {
 pub struct ProviderSettings {
     pub claude_code: Option<String>,
     pub codex: Option<String>,
+    pub cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -12,7 +12,7 @@ src-tauri/src/
     hierarchy.rs        project/feature/workspace operations; reconciliation
     worktrees.rs        Git + saved workspace coordination under the lifecycle lock
     session_manager.rs  owns the Store and all running sessions; attach/input/resize/stop/close
-    providers/          Provider trait + registry; custom.rs, claude.rs, codex.rs
+    providers/          Provider trait + registry; custom.rs, claude.rs, codex.rs, cursor.rs
   git/                sole argument-array Git process boundary; porcelain parsers and DTOs
   notifications/
     events.rs           provider hook payloads → normalized attention events (pure parsers)
@@ -45,7 +45,7 @@ src/
   features/layout/    split-view model of agent panes (pure, tested), pane grid, toolbar
   features/shortcuts/ shortcut matcher (pure, tested) and the shortcut list dialog
   features/sessions/  argument parsing and status formatting
-  components/         generic UI (form dialog, context menu, quit dialog)
+  components/         generic UI (form dialog, context menu, quit dialog), mode strip, status bar
 ```
 
 ## PTY output flow (Rust → xterm.js)

@@ -18,6 +18,7 @@
   import GitSidebar from "./features/git/GitSidebar.svelte";
   import ReviewView from "./features/git/ReviewView.svelte";
   import ModeStrip from "./components/ModeStrip.svelte";
+  import StatusBar from "./components/StatusBar.svelte";
   import RemoveWorktreeDialog from "./features/git/RemoveWorktreeDialog.svelte";
   import PruneDialog from "./features/git/PruneDialog.svelte";
   import WorkspaceDialog from "./features/workspaces/WorkspaceDialog.svelte";
@@ -189,16 +190,6 @@
     {#if ui.review}<GitSidebar review={ui.review} />{:else}<Sidebar />{/if}
   </aside>
   <main>
-    {#if gitStore.operations.length}
-      <div class="git-operations" aria-label="Running Git actions">
-        {#each gitStore.operations as operation (operation.id)}
-          <div>
-            <span title={operation.path}>{operation.action} · {operation.workspaceName}</span>
-            <button disabled={gitStore.cancelling.includes(operation.id)} onclick={() => void gitStore.cancel(operation.id)}>{gitStore.cancelling.includes(operation.id) ? "Cancelling…" : "Cancel Git action"}</button>
-          </div>
-        {/each}
-      </div>
-    {/if}
     {#if !ui.review}<LayoutBar />{/if}
     {#if loadError || quitError || ui.error}
       <div class="error-bar" role="alert">
@@ -225,6 +216,7 @@
       </div>
     {/if}
   </main>
+  <StatusBar workspace={selectedWorkspace} onReveal={revealAgent} />
 </div>
 
 {#if ui.menu}<ContextMenu menu={ui.menu} />{/if}
@@ -257,11 +249,10 @@
 {/if}
 
 <style>
-  .git-operations { flex: none; padding: 4px 12px; border-bottom: 1px solid var(--border); }
-  .git-operations > div { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
   .app {
     display: grid;
     grid-template-columns: 44px 280px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
     height: 100vh;
   }
   aside {

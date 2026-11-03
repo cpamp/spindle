@@ -137,6 +137,10 @@
   <button class="more" title="Actions" aria-label="Actions for {label}" onclick={(e) => openMenu(e, items())}>⋯</button>
 {/snippet}
 
+{#snippet glyph(path: string)}
+  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d={path} /></svg>
+{/snippet}
+
 {#snippet runningBadge(count: number, id: string)}
   {#if count > 0 && ui.collapsed.has(id)}<span class="badge" title="{plural(count, 'running agent')}">{count}</span>{/if}
 {/snippet}
@@ -164,6 +168,8 @@
         {@render attentionBadge(node.attention)}
         {@render runningBadge(node.running, workspace.id)}
       </button>
+      <button class="quick" title="Review changes" aria-label="Review changes in {workspace.name}" onclick={() => ui.openReview(workspace)}>{@render glyph("M8 2.5v6M5 5.5h6M5 12.5h6")}</button>
+      <button class="quick" title="New agent…" aria-label="New agent in {workspace.name}" onclick={() => ui.open({ kind: "agent", workspaceId: workspace.id })}>{@render glyph("M8 3v10M3 8h10")}</button>
       {@render more(() => workspaceMenu(node), workspace.name)}
     </div>
     {#if !ui.collapsed.has(workspace.id)}
@@ -451,5 +457,32 @@
   .row.selected .more,
   .more:focus-visible {
     visibility: visible;
+  }
+  /* Not `visibility`: hidden, they would still take width from every workspace's name. */
+  .quick {
+    display: none;
+    flex: none;
+    place-items: center;
+    width: 20px;
+    padding: 0;
+    color: var(--muted);
+    background: none;
+    border: 0;
+  }
+  .row:hover .quick,
+  .row.selected .quick,
+  .row:focus-within .quick {
+    display: grid;
+  }
+  .quick:hover:not(:disabled) {
+    color: var(--text);
+    background: none;
+  }
+  svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
   }
 </style>

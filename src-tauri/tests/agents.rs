@@ -327,6 +327,7 @@ fn everything_reappears_after_restart() {
             provider_paths: ProviderSettings {
                 claude_code: Some(r"C:\Tools\claude.exe".into()),
                 codex: None,
+                cursor: None,
             },
             terminal: TerminalSettings {
                 font_family: "Consolas".into(),
@@ -378,6 +379,7 @@ fn resume_uses_the_saved_session_id_across_restarts() {
         provider_paths: ProviderSettings {
             claude_code: Some(this_exe()),
             codex: Some(this_exe()),
+            cursor: None,
         },
         ..AppSettings::default()
     };

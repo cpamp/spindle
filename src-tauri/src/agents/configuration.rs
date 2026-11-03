@@ -187,6 +187,7 @@ impl SessionManager {
             ProviderId::Custom => agent.executable.clone(),
             ProviderId::ClaudeCode => paths.claude_code,
             ProviderId::Codex => paths.codex,
+            ProviderId::Cursor => paths.cursor,
         };
         let info = self.create_for_agent(
             CreateSession {
@@ -277,6 +278,7 @@ impl SessionManager {
             provider_paths: ProviderSettings {
                 claude_code: path(settings.provider_paths.claude_code),
                 codex: path(settings.provider_paths.codex),
+                cursor: path(settings.provider_paths.cursor),
             },
             terminal: TerminalSettings {
                 font_family,

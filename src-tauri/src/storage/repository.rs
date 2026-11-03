@@ -644,6 +644,7 @@ mod tests {
             provider_paths: ProviderSettings {
                 claude_code: Some(r"C:\Program Files\claude\claude.exe".into()),
                 codex: None,
+                cursor: Some(r"C:\Tools\cursor-agent.cmd".into()),
             },
             terminal: TerminalSettings {
                 font_family: "Consolas".into(),
@@ -707,7 +708,7 @@ mod tests {
         let store = seeded();
         store
             .conn()
-            .execute("UPDATE agents SET provider = 'cursor' WHERE id = 'a1'", [])
+            .execute("UPDATE agents SET provider = 'unknown' WHERE id = 'a1'", [])
             .unwrap();
         assert!(store.load().is_err());
     }

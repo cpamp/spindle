@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { SessionInfo } from "./sessions";
 
-export type ProviderId = "custom" | "claude_code" | "codex";
+export type ProviderId = "custom" | "claude_code" | "codex" | "cursor";
 /** assigned: every start can be resumed; manual: resumable with a user-entered ID. */
 export type SessionIdSupport = "assigned" | "manual" | "unsupported";
 export interface ProviderInfo {

@@ -5,7 +5,7 @@ export type Theme = "dark" | "light";
 
 export interface AppSettings {
   worktreeLocation: string | null;
-  providerPaths: { claudeCode: string | null; codex: string | null };
+  providerPaths: { claudeCode: string | null; codex: string | null; cursor: string | null };
   terminal: { fontFamily: string; fontSize: number };
   /** `quietSeconds` 0 turns quiet detection off; badges show regardless of `enabled`. */
   notifications: { enabled: boolean; bell: boolean; quietSeconds: number };

@@ -35,6 +35,22 @@ export function attentionLabel(attention: Attention): string {
   return attention.message ? `${reason}: ${attention.message}` : reason;
 }
 
+export interface SessionSummary {
+  running: number;
+  stopping: number;
+  /** Live sessions that need the user, the longest waiting first. */
+  attention: SessionInfo[];
+}
+
+export function summarizeSessions(sessions: SessionInfo[]): SessionSummary {
+  const live = sessions.filter((s) => s.status.state !== "exited");
+  return {
+    running: live.filter((s) => s.status.state === "running").length,
+    stopping: live.filter((s) => s.status.state === "stopping").length,
+    attention: live.filter((s) => s.attention).sort((a, b) => (a.attention?.sinceMs ?? 0) - (b.attention?.sinceMs ?? 0)),
+  };
+}
+
 /** NTSTATUS-style codes (e.g. 0xC000013A) read better in hex. */
 function formatCode(code: number): string {
   return code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code);

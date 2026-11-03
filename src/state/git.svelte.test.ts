@@ -17,7 +17,25 @@ beforeEach(() => {
   vi.resetAllMocks();
   gitStore.operations = [];
   gitStore.cancelling = [];
+  gitStore.clearNote();
   ui.error = null;
+});
+
+describe("success notes", () => {
+  it("fades after a while, and a newer note gets its full time", () => {
+    vi.useFakeTimers();
+    try {
+      gitStore.showNote("Pushed.");
+      vi.advanceTimersByTime(5000);
+      gitStore.showNote("Pulled.");
+      vi.advanceTimersByTime(5000);
+      expect(gitStore.note).toBe("Pulled.");
+      vi.advanceTimersByTime(3000);
+      expect(gitStore.note).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("running Git actions", () => {
