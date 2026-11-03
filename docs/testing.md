@@ -95,8 +95,9 @@ Optional installed-CLI smoke: `cargo test --test sessions phase2_installed_provi
 | 8.6 | Turn end | Agent docked in a review. Ask Claude Code, then Codex, to create a file | The changes and workspace list update when the turn ends, with no click or refocus |
 | 8.7 | Agents and panes | In the Git tab, press Ctrl+1; restart the app | The shortcut returns to the Agents tab and shows the agent. A restart returns to the Agents tab |
 | 8.8 | Names | Paths with spaces and Unicode, and slash branch names | Listed and patched correctly; Unicode is readable in the patch header |
+| 8.9c | Project fetch | In a project with two worktrees of one repository and a `plain` workspace in another, and two remotes on the first repository, click the project's Fetch; repeat with one remote unreachable | One fetch for the worktrees and one for the other repository, and both remotes update. Ahead and behind update on every row. A failure names its workspace |
 | 8.9a | Workspace switching | Start a commit on a slow hook; switch workspaces while it's queued. Type a commit message, switch away and back | The commit lands in the original workspace. The typed message comes back |
-| 8.9b | Git tab | Use **Review changes** on a workspace; change project in the dropdown, including one with no workspaces; go to Agents and back | Opens on that workspace. The list follows the project. Returning restores the workspace and any docked agent |
+| 8.9b | Git tab | Use **Review changes** on a workspace; on one inside a collapsed project; collapse a project, including an empty one; go to Agents and back | Opens on that workspace with the tree expanded down to it. Collapsing stops Git status calls for that project. Returning restores the workspace and any docked agent |
 | 8.9 | Big patch | Add a text file over 1 MiB; select it | A notice says only the first 1 MiB is shown; the UI stays usable; Task Manager shows no `git.exe` left over |
 | 8.10 | Themes | Both themes, with a patch showing | Readable additions, deletions and hunk headers in each |
 

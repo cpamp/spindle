@@ -823,3 +823,24 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   Git status per workspace on each refresh.
 - **Reason:** The user's decision: review is per workspace and scoped by project.
 
+### D56. The Git tab uses the agents' tree, with Fetch on the project
+- **Decision:** The Git sidebar is the same collapsible Project → (Feature) → Workspace tree as the Agents
+  tab, sharing its collapsed state. Selecting a workspace loads its changes. The project dropdown is gone.
+  Fetch, Pull and Push are small icon buttons: Fetch on the project row, Pull and Push on the selected
+  workspace. This supersedes D55's dropdown, button placement and project scoping.
+- **Details:**
+  - Only expanded projects read Git, so collapsing one stops its status calls.
+  - Fetch is now `git fetch --all`. A plain fetch only reaches the checked-out branch's remote, so with
+    two remotes the result would depend on which worktree it ran in. One unreachable remote now reports
+    a failure even if the others updated.
+  - Worktrees of the project's repository share remote-tracking refs, so project Fetch runs in one of
+    them, and once in each workspace of any other repository. It then refreshes every workspace in the
+    project. Failures name the workspace.
+  - Project Fetch can't join a Changes pane's action queue, so the backend's refusal can surface if a
+    commit is running in the workspace it fetches in. The button is disabled while a project's workspace
+    has a running Git action, which covers most of that.
+- **Alternatives:** Fetching in every workspace, which repeats network calls for worktrees of one
+  repository. A `fetch_project` command, which adds backend surface for no behaviour the frontend lacks.
+- **Reason:** The user's decision: the Git tab should work like the Agents tab, and fetching updates a
+  whole repository rather than one workspace.
+

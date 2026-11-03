@@ -6,7 +6,7 @@
 <script lang="ts">
   // Review a workspace's changes and act on them (Phase 8), inside `ReviewView`.
   import { onMount, untrack, type Snippet } from "svelte";
-  import { fetch, pull, push, commit, filePatch, fileSides, stagePaths, unstagePaths, workspaceChanges, type FileChange, type FilePatch, type FileSides, type WorkspaceChanges } from "../../services/git";
+  import { pull, push, commit, filePatch, fileSides, stagePaths, unstagePaths, workspaceChanges, type FileChange, type FilePatch, type FileSides, type WorkspaceChanges } from "../../services/git";
   import type { Workspace } from "../../services/projects";
   import { errorMessage } from "../../services/sessions";
   import { gitStore, type ReviewControls } from "../../state/git.svelte";
@@ -191,15 +191,15 @@
     actionNote = summary || "Committed.";
   }
 
-  async function networkAction(action: "fetch" | "pull" | "push", confirmRunning = false) {
-    const labels = { fetch: "Fetching…", pull: "Pulling…", push: "Pushing…" };
+  async function networkAction(action: "pull" | "push", confirmRunning = false) {
+    const labels = { pull: "Pulling…", push: "Pushing…" };
     const result = await longAction(labels[action], async () => {
       if (action === "pull") return pull(workspaceId, confirmRunning);
-      await (action === "fetch" ? fetch : push)(workspaceId);
+      await push(workspaceId);
       return { kind: "done" as const };
     });
     if (result?.kind === "agentsRunning") confirming = { agents: result.agents };
-    if (result?.kind === "done") actionNote = { fetch: "Fetched.", pull: "Pulled.", push: "Pushed." }[action];
+    if (result?.kind === "done") actionNote = { pull: "Pulled.", push: "Pushed." }[action];
   }
 
   function commitKey(event: KeyboardEvent) {

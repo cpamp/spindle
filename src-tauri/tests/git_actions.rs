@@ -842,6 +842,56 @@ fn first_push_sets_upstream_and_fetch_only_updates_tracking_refs() {
 }
 
 #[test]
+fn fetch_updates_every_remote_not_only_the_current_branchs() {
+    let env = Env::new();
+    let (_, origin_peer) = remote(&env, "origin");
+    let second = env.dir.join("second.git");
+    run(
+        &env.dir,
+        &[
+            "init",
+            "--bare",
+            "--initial-branch=main",
+            &second.to_string_lossy(),
+        ],
+    );
+    env.git(&["remote", "add", "second", &second.to_string_lossy()]);
+    env.git(&["push", "second", "main"]);
+    let second_peer = env.dir.join("second peer");
+    run(
+        &env.dir,
+        &["clone", &second.to_string_lossy(), &second_peer.to_string_lossy()],
+    );
+    run(&second_peer, &["config", "user.name", "Peer"]);
+    run(&second_peer, &["config", "user.email", "peer@example.invalid"]);
+    run(&second_peer, &["config", "commit.gpgsign", "false"]);
+    peer_commit(&origin_peer, "from-origin.txt");
+    peer_commit(&second_peer, "from-second.txt");
+
+    env.manager.fetch(&env.workspace).unwrap();
+
+    let tip = |peer: &Path| {
+        String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(peer)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        env.git(&["rev-parse", "origin/main"]).trim(),
+        tip(&origin_peer).trim()
+    );
+    assert_eq!(
+        env.git(&["rev-parse", "second/main"]).trim(),
+        tip(&second_peer).trim()
+    );
+}
+
+#[test]
 fn pull_refuses_divergence_even_with_rebase_and_autostash_configured() {
     let env = Env::new();
     let (_, peer) = remote(&env, "origin");

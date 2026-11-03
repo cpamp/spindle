@@ -185,7 +185,7 @@ are removed. Optional branch-deletion failure becomes a warning; it does not pre
 still exists. Filesystem and SQLite changes cannot form one atomic transaction, and external
 programs can still edit files; failures are surfaced rather than rolling back by deleting data.
 
-The Git sidebar shows every workspace in the chosen project. It refreshes
+The Git sidebar shows each project's workspaces, reading Git only for expanded projects. It refreshes
 on opening, focus and demand, never on a polling timer. Externally missing worktree registrations
 are offered for explicit prune; the backend rechecks the reviewed paths, skips locked entries and
 checks live sessions before pruning. Saved workspaces/agents remain visible as missing afterward.
@@ -273,7 +273,7 @@ provider hook → Inner::raise → (TurnComplete) SessionEvents::workspace_chang
   agent's terminal moves from the grid to the tab, because a session has one view. Only the docked
   agent counts as looked at for attention. Showing an agent by shortcut or notification returns to the
   Agents tab. The Changes pane owns the action queue; `gitStore.reviewControls` lets the sidebar's
-  network buttons run through it.
+  Pull and Push run through it. Project Fetch runs from the sidebar, once per distinct repository.
 - **Width.** Wrapping and the list's position follow the Changes pane's width (600 px), through a CSS
   container query, not the window's. A docked agent narrows it.
 - **Locks.** Reads hold the lifecycle lock, like `workspace_git` (D31).

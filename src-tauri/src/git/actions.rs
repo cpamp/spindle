@@ -22,8 +22,10 @@ impl Git {
         self
     }
 
+    /// `--all`: a plain fetch only reaches the checked-out branch's remote, so what it updated would
+    /// depend on which worktree of the repository it ran in (D56).
     pub fn fetch(&self) -> Result<()> {
-        self.network_action(&["fetch"])
+        self.network_action(&["fetch", "--all"])
     }
 
     pub fn pull(&self) -> Result<()> {

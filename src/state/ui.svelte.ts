@@ -85,22 +85,23 @@ class UiStore {
     this.selectedWorkspaceId = id;
   }
 
-  /** Opens the Git tab on this workspace. Agents in the panes keep running. */
+  /** Opens the Git tab on this workspace, expanding the tree down to it. Agents in the panes keep running. */
   openReview(workspace: Workspace): void {
     this.selectedWorkspaceId = null;
-    this.review = { projectId: workspace.projectId, workspaceId: workspace.id, agentId: null };
+    this.reveal([workspace.projectId, workspace.featureId]);
+    this.review = { workspaceId: workspace.id, agentId: null };
   }
 
-  /** Opens the Git tab where it was left, or else on the given workspace or project. */
-  openGit(workspace: Workspace | undefined, projectId: string | null): void {
-    if (this.lastReview) this.review = this.lastReview;
+  /** Opens the Git tab where it was left, or else on the given workspace. */
+  openGit(workspace: Workspace | undefined): void {
+    if (this.lastReview?.workspaceId) this.review = this.lastReview;
     else if (workspace) this.openReview(workspace);
-    else this.review = { projectId, workspaceId: null, agentId: null };
+    else this.review = { workspaceId: null, agentId: null };
   }
 
   /** Back to the Agents tab. */
   closeReview(): void {
-    if (this.review?.projectId) this.lastReview = this.review;
+    if (this.review) this.lastReview = this.review;
     this.review = null;
   }
 
@@ -109,22 +110,18 @@ class UiStore {
     if (this.review && this.review.workspaceId !== workspaceId) this.review = { ...this.review, workspaceId, agentId: null };
   }
 
-  reviewProject(projectId: string, workspaceId: string | null): void {
-    if (this.review?.projectId !== projectId) this.review = { projectId, workspaceId, agentId: null };
-  }
-
   /** Shows an agent beside the review's changes, or none. */
   dockAgent(agentId: string | null): void {
     if (this.review) this.review = { ...this.review, agentId };
   }
 
-  /** Drops deleted projects, workspaces and agents from the Git tab, showing or remembered. */
-  forgetMissingReview(projects: ReadonlySet<string>, workspaces: ReadonlySet<string>, agents: ReadonlySet<string>): void {
+  /** Drops deleted workspaces and agents from the Git tab, showing or remembered. */
+  forgetMissingReview(workspaces: ReadonlySet<string>, agents: ReadonlySet<string>): void {
     if (this.review) {
-      const next = reconcileReview(this.review, projects, workspaces, agents);
+      const next = reconcileReview(this.review, workspaces, agents);
       if (next !== this.review) this.review = next;
     }
-    if (this.lastReview) this.lastReview = reconcileReview(this.lastReview, projects, workspaces, agents);
+    if (this.lastReview) this.lastReview = reconcileReview(this.lastReview, workspaces, agents);
   }
 
   focusPane(index: number): void {

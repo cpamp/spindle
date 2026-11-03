@@ -54,7 +54,7 @@
     if (!treeStore.loaded) return;
     const agents = new Set(treeStore.tree.agents.map((a) => a.id));
     ui.forgetMissingAgents(agents);
-    ui.forgetMissingReview(new Set(treeStore.tree.projects.map((p) => p.id)), new Set(treeStore.tree.workspaces.map((w) => w.id)), agents);
+    ui.forgetMissingReview(new Set(treeStore.tree.workspaces.map((w) => w.id)), agents);
   });
 
   $effect(() => {
@@ -69,11 +69,6 @@
     ui.reveal([workspace.projectId, workspace.featureId, workspace.id]);
     ui.select(agent.id);
     windowFocused = document.hasFocus() || windowFocused;
-  }
-
-  function openGit() {
-    const projectId = treeStore.tree.projects[0]?.id ?? null;
-    ui.openGit(selectedWorkspace ?? treeStore.tree.workspaces.find((w) => w.projectId === projectId), projectId);
   }
 
   function runShortcut(action: ShortcutAction) {
@@ -97,7 +92,7 @@
         break;
       case "toggle-review":
         if (ui.review) ui.closeReview();
-        else openGit();
+        else ui.openGit(selectedWorkspace);
         break;
       case "new-agent": {
         const workspaces = treeStore.tree.workspaces;
@@ -189,7 +184,7 @@
 </script>
 
 <div class="app">
-  <ModeStrip onGit={openGit} />
+  <ModeStrip onGit={() => ui.openGit(selectedWorkspace)} />
   <aside>
     {#if ui.review}<GitSidebar review={ui.review} />{:else}<Sidebar />{/if}
   </aside>

@@ -7,7 +7,7 @@ export interface ReviewControls {
   workspaceId: string;
   readonly busy: boolean;
   readonly changes: WorkspaceChanges | null | undefined;
-  run: (action: "fetch" | "pull" | "push") => void;
+  run: (action: "pull" | "push") => void;
 }
 
 /** Runtime state survives closing a Changes pane. Events trigger reads; there is no polling. */
