@@ -1,0 +1,19 @@
+diff --git a/f.txt b/f.txt
+index 0b8eed1..dae3601 100644
+--- a/f.txt
++++ b/f.txt
+@@ -0,0 +1 @@
++zero
+@@ -2 +3 @@ first
+-two
++TWO
+@@ -4,2 +4,0 @@ three
+-four
+-five
+@@ -8 +7,2 @@ fn seven() {
+-  body
++  body changed
++  @@ -1 +1 @@ looks like a hunk
+@@ -10,0 +11 @@ last
++new end
+\ No newline at end of file

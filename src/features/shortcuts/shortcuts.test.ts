@@ -22,6 +22,7 @@ describe("matchShortcut", () => {
     expect(matchShortcut(key("BracketRight", "}", { shiftKey: true }))).toEqual({ kind: "cycle-pane", delta: 1 });
     expect(matchShortcut(key("BracketLeft", "{", { shiftKey: true }))).toEqual({ kind: "cycle-pane", delta: -1 });
     expect(matchShortcut(key("KeyS", "S", { shiftKey: true }))).toEqual({ kind: "toggle-split" });
+    expect(matchShortcut(key("KeyG", "G", { shiftKey: true }))).toEqual({ kind: "toggle-review" });
     expect(matchShortcut(key("KeyN", "N", { shiftKey: true }))).toEqual({ kind: "new-agent" });
     expect(matchShortcut(key("KeyE", "E", { shiftKey: true }))).toEqual({ kind: "focus-sidebar" });
     expect(matchShortcut(key("Slash", "?", { shiftKey: true }))).toEqual({ kind: "help" });

@@ -1,9 +1,11 @@
 use super::user_error;
 use crate::agents::SessionManager;
 use crate::agents::worktrees::{
-    ImportWorktree, NewWorktree, RemovalPreview, RemovalResult, RemoveWorktree,
+    BranchChoice, GitOperation, GuardedAction, ImportWorktree, NewWorktree, RemovalPreview,
+    RemovalResult, RemoveWorktree,
 };
 use crate::domain::Workspace;
+use crate::git::changes::{FilePatch, FileSides, WorkspaceChanges};
 use crate::git::{Repository, Status};
 use tauri::State;
 
@@ -21,6 +23,32 @@ git_command!(project_git(id: String) -> Option<Repository>, |m| m
     .project_git(&id));
 git_command!(workspace_git(id: String) -> Option<Status>, |m| m
     .workspace_git(&id));
+git_command!(
+    workspace_changes(id: String) -> Option<WorkspaceChanges>,
+    |m| m.workspace_changes(&id)
+);
+git_command!(
+    file_patch(id: String, path: String, original_path: Option<String>) -> FilePatch,
+    |m| m.file_patch(&id, &path, original_path.as_deref())
+);
+git_command!(
+    file_sides(id: String, path: String, original_path: Option<String>) -> FileSides,
+    |m| m.file_sides(&id, &path, original_path.as_deref())
+);
+git_command!(workspace_branches(id: String) -> Vec<BranchChoice>, |m| m
+    .workspace_branches(&id));
+git_command!(stage_paths(id: String, paths: Vec<String>) -> (), |m| m
+    .stage_paths(&id, paths));
+git_command!(unstage_paths(id: String, paths: Vec<String>) -> (), |m| m
+    .unstage_paths(&id, paths));
+git_command!(commit(id: String, message: String) -> String, |m| m
+    .commit(&id, message));
+git_command!(
+    switch_branch(id: String, branch: String, confirm_running: bool) -> GuardedAction,
+    |m| m.switch_branch(&id, &branch, confirm_running)
+);
+git_command!(create_branch(id: String, branch: String) -> (), |m| m
+    .create_branch(&id, &branch));
 git_command!(create_worktree(request: NewWorktree) -> Workspace, |m| m
     .create_worktree(request));
 git_command!(import_worktree(request: ImportWorktree) -> Workspace, |m| m
@@ -37,3 +65,16 @@ git_command!(
     prune_worktrees(project_id: String, expected_paths: Vec<String>) -> (),
     |m| m.prune_worktrees(&project_id, expected_paths)
 );
+
+git_command!(fetch(id: String) -> (), |m| m.fetch(&id));
+git_command!(
+    pull(id: String, confirm_running: bool) -> GuardedAction,
+    |m| m.pull(&id, confirm_running)
+);
+git_command!(push(id: String) -> (), |m| m.push(&id));
+git_command!(cancel_git_operation(id: String) -> (), |m| m
+    .cancel_git_operation(&id));
+#[tauri::command]
+pub fn git_operations(manager: State<'_, SessionManager>) -> Vec<GitOperation> {
+    manager.git_operations()
+}

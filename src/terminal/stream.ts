@@ -20,6 +20,8 @@ export class OutputStream {
   private pendingAck: number | null = null;
   private ackInFlight = false;
   private disposed = false;
+  private resetting = 0;
+  private waiters = new Set<{ resolve: () => void; reject: (error: Error) => void }>();
 
   constructor(private readonly terminal: TerminalWriter) {}
 
@@ -27,19 +29,38 @@ export class OutputStream {
   attached(replayEnd: number, sendAck: (offset: number) => Promise<unknown>): void {
     this.replayEnd = replayEnd;
     this.sendAck = sendAck;
+    this.notifyReady();
     void this.flushAck();
   }
 
   /** True while the terminal is parsing replayed output; its query replies must not reach the process. */
   get replaying(): boolean {
-    return this.parsedEnd < this.replayEnd;
+    return !this.sendAck || this.resetting > 0 || this.parsedEnd < this.replayEnd;
+  }
+
+  /** Includes attachment and parsing, not merely mounting the terminal component. */
+  whenReady(): Promise<void> {
+    if (this.disposed) return Promise.reject(new Error("The terminal was closed before the reference could be sent."));
+    if (!this.replaying) return Promise.resolve();
+    return new Promise((resolve, reject) => this.waiters.add({ resolve, reject }));
+  }
+
+  private notifyReady(): void {
+    if (this.disposed || this.replaying) return;
+    for (const waiter of this.waiters) waiter.resolve();
+    this.waiters.clear();
   }
 
   handle(frame: Frame): void {
     if (this.disposed) return;
     if (frame.kind === "reset") {
       this.replayEnd = frame.replayEnd;
-      this.terminal.write(FULL_RESET, () => {});
+      this.resetting++;
+      this.terminal.write(FULL_RESET, () => {
+        this.resetting--;
+        this.parsedEnd = 0;
+        this.notifyReady();
+      });
       return;
     }
     const { offset, bytes } = frame;
@@ -54,14 +75,17 @@ export class OutputStream {
     }
   }
 
-  dispose(): void {
+  dispose(reason = "The terminal was closed before the reference could be sent."): void {
     this.disposed = true;
+    for (const waiter of this.waiters) waiter.reject(new Error(reason));
+    this.waiters.clear();
   }
 
   private writeChunk(bytes: Uint8Array, end: number): void {
     this.terminal.write(bytes, () => {
       if (this.disposed) return;
       this.parsedEnd = end;
+      this.notifyReady();
       this.ack(end);
     });
   }

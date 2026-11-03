@@ -69,7 +69,7 @@ Each running session has its own PTY and child process, owned by a session manag
 - Resize the PTY whenever the terminal viewport changes size.
 - Detect process exit and report the exit code. One session failing must not affect others or the app.
 - Stop = graceful interrupt/exit first, then terminate the **whole process tree** after a timeout. On Windows, put each session in a Job Object with kill-on-close so subprocesses never orphan, even if the app crashes.
-- Quitting the app with running sessions shows a confirmation listing them.
+- Quitting the app with running sessions or Git actions shows a confirmation listing them. Git actions include their workspace and path; confirmed quit cancels their process trees before exit.
 
 Windows specifics:
 
@@ -119,9 +119,12 @@ UI: attention badge on the agent with roll-ups on its workspace, feature, and pr
 - Workspace status: branch, ahead/behind when an upstream exists, changed files (`git status --porcelain=v2`). Refresh on focus and on demand; no constant polling.
 - Remove a worktree: refuse while any agent in it is running; show uncommitted and untracked changes and require explicit confirmation; never use `--force` without it. Optional branch deletion only if merged, unless explicitly confirmed.
 - Worktrees deleted outside the app: detect and offer `git worktree prune`; never run it automatically.
-- Review changes (Phase 8, `docs/phase8-plan.md`): uncommitted work or the whole branch, shown as standard `git diff` output or, in wide panes, as a highlighted diff. Refresh as above, plus when a provider hook reports a finished turn.
+- Review changes (Phase 8, `docs/phase8-plan.md`): uncommitted work against `HEAD`, shown as standard `git diff` output or, in wide views, as a highlighted diff. Refresh as above, plus when a provider hook reports a finished turn.
 - Git actions (Phase 8): stage, unstage, commit, check out a local branch, new branch, fetch, `pull --ff-only`, push. Never force. Confirm before a pull or checkout changes files under a running agent.
 - Send to agent (Phase 8): add a file and line reference to a running agent's prompt in the same workspace. Never submit it.
+  Hunk buttons use current line numbers; highlighted selections use the working-tree side. Deleted
+  hunks send a sanitized, fenced excerpt (at most 16 KiB) and require bracketed paste. References use
+  the session's working folder and wait for terminal replay to finish (D52).
 
 Out of scope: per-agent diffs, editing files, discarding changes, merge, rebase, conflict resolution, stash, force push, amend, PRs, staging single hunks, IntelliSense.
 
@@ -130,7 +133,7 @@ Out of scope: per-agent diffs, editing files, discarding changes, merge, rebase,
 - Left sidebar: tree of Project → (Feature) → Workspace → Agent, with status dots, attention badges, and context menus.
 - Main area: the focused terminal; optional split view of 2–4 panes (horizontal/vertical), layout remembered.
 - Dialogs: new project, new feature, new workspace (existing directory, existing worktree, or create worktree), new/edit agent.
-- Git panel for the selected workspace, which opens a Changes pane alongside the terminals.
+- A thin strip switches between the Agents and Git tabs. The Git tab lists a project's workspaces (chosen from a dropdown) with Fetch, Pull and Push on the selected one, and shows its changes and optionally one of its agents beside them.
 - Settings: provider executable paths, worktree location, notifications, terminal font/size, theme (dark default).
 - Keyboard: switch agents (e.g. Ctrl+1..9, Ctrl+Tab), new agent, toggle split. Terminal keystrokes win while a terminal is focused.
 

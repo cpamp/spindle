@@ -1,15 +1,16 @@
 # Phase 8 plan: review changes and basic Git (2026-11-01)
 
-Design for reviewing a workspace's changes and for everyday Git actions inside the app. This is a
-plan only; nothing here is implemented yet. Implementation follows in the sub-phases at the end,
-each with its own report.
+Design for reviewing a workspace's changes and for everyday Git actions inside the app. 8a–8e
+are implemented (`docs/phase8a-report.md`, D47; `docs/phase8b-report.md`, D48; `docs/phase8c-report.md`,
+D49; `docs/phase8d-report.md`, D52; `docs/phase8e-report.md`, D53). D50 later removed the branch scope, and this plan is updated to match.
+Implementation follows in the sub-phases at the end, each with its own report.
 
 **Order:** Phase 8 ships before Phase 7 (remote access), so remote access can include review from
 the start. `docs/phase7-plan.md` already lists these commands and adds the phone layout.
 
 ## Goals
 
-1. See what changed in a workspace: uncommitted work, or everything on the branch.
+1. See what changed in a workspace: its uncommitted work (D50 removed the branch scope).
 2. Read it as standard `git diff` output on any screen, or as a highlighted diff on a wide one.
 3. Stage, unstage, commit, check out, create a branch, fetch, pull and push.
 4. Point a running agent at a change without retyping its path and line numbers.
@@ -34,7 +35,7 @@ Everything comes from what Git already knows. The app stores nothing new about c
 - **The default view follows the pane's width, not the device.** A pane in a 2×2 desktop grid can
   be as narrow as a phone, so both get Git output. Below about 600px of pane width the default is
   Git output; otherwise it's Unified. An explicit choice is remembered in `localStorage`, like the
-  pane layout. Split is only offered in wide panes.
+  pane layout. Split is only offered in panes of at least 900px (D48).
 - **CodeMirror 6 with `@codemirror/merge`, not Monaco.** It's far smaller (figures under
   "Findings"), and Monaco's README says mobile browsers aren't supported. It's used read-only.
   Recorded in `decisions.md` as a dependency when 8b lands.
@@ -62,22 +63,16 @@ Everything comes from what Git already knows. The app stores nothing new about c
 
 ### Reading changes (8a, 8b)
 
-A scope resolves to a base revision:
-
-| Scope | Base | Notes |
-|---|---|---|
-| `uncommitted` | `HEAD` | With no commits yet, the empty tree from `git hash-object -t tree --stdin` |
-| `branch` | `git merge-base HEAD <main branch>` | Main branch is `worktrees()[0].branch`. Unavailable on that branch, when it's detached, or with no merge base |
-
-Both scopes compare against the working tree, so uncommitted work is always included.
+The base is `HEAD`, or with no commits yet, the empty tree from `git hash-object -t tree --stdin`. It's
+compared against the working tree.
 
 New commands:
 
 | Command | Runs | Returns |
 |---|---|---|
-| `workspace_changes(id, scope)` | `diff --name-status -z` and `diff --numstat -z` (both `--no-ext-diff -M`) against the base, plus `status()` for untracked files and staged state | Files with status, path, original path, line counts and staged state |
-| `file_patch(id, scope, path, originalPath)` | `diff --no-ext-diff --no-color -M <base> -- <paths>` | Patch text and a `truncated` flag |
-| `file_sides(id, scope, path, originalPath)` | `cat-file --filters <base>:<path>`, and reads the file on disk | Both sides, or the reason there's no preview |
+| `workspace_changes(id)` | `diff --name-status -z` and `diff --numstat -z` (both `--no-ext-diff -M`) against the base, plus `status()` for untracked files and staged state | Files with status, path, original path, line counts and staged state |
+| `file_patch(id, path, originalPath)` | `diff --no-ext-diff --no-color -M <base> -- <paths>` | Patch text and a `truncated` flag |
+| `file_sides(id, path, originalPath)` | `diff --raw -z` to see what Git reports, `cat-file --filters <base>:<path>`, reads the file on disk, and `diff -U0` | Both sides and Git's hunks, or the reason there's no preview |
 
 Rules, most of them from tests under "Findings":
 
@@ -98,7 +93,9 @@ Rules, most of them from tests under "Findings":
   the child can block. The file list stops at 2,000 entries, with a notice.
 - **`file_sides` falls back to Git output** when a side is over 1 MiB, contains a NUL byte or isn't
   UTF-8, or when `check-attr filter` reports a filter such as LFS, whose smudge step could go to
-  the network.
+  the network. Added in 8b (D48): when Git reports no change for the path, for symlinks and
+  submodules, when no text changed, when Git won't show the file as text, for a lone CR, and over
+  20,000 hunks.
 - **Paths from the frontend are validated.** They must be relative, have no `..`, and stay under
   the toplevel once canonicalized. Symlinks aren't followed.
 - **Patch text is lossy-decoded for display only** (`from_utf8_lossy`). It's never written back or
@@ -112,11 +109,11 @@ open during a removal on Windows.
 
 | Command | Runs | Guard |
 |---|---|---|
-| `stage_paths(id, paths)` | `add -- <paths>` | |
-| `unstage_paths(id, paths)` | `restore --staged -- <paths>`; with no commits, `rm --cached -- <paths>` | |
-| `commit(id, message)` | `commit -F -`, with the message on stdin | Long-running (below) |
-| `switch_branch(id, branch, confirmRunning)` | `switch --no-guess <branch>` | Running-agent check; long-running |
-| `create_branch(id, branch)` | `switch -c <branch>` | `validate_branch` |
+| `stage_paths(id, paths)` | `add -- <paths>`, leaving out a name that's in neither the index nor the folder | Long-running (below) |
+| `unstage_paths(id, paths)` | `reset -q -- <paths>` (D49 replaced `restore --staged` and `rm --cached`) | Long-running |
+| `commit(id, message)` | `commit -F -`, with the message on stdin | Long-running |
+| `switch_branch(id, branch, confirmRunning)` | `switch --no-guess <branch>` | `validate_branch`; running-agent check; long-running |
+| `create_branch(id, branch)` | `switch -c <branch>` | `validate_branch`; long-running |
 
 - **`--no-guess` is required.** Without it, `git switch rem` creates a tracking branch from a
   remote-only name, which contradicts the local-only rule.
@@ -138,9 +135,10 @@ open during a removal on Windows.
 | Command | Runs | Guard |
 |---|---|---|
 | `fetch(id)` | `fetch` | Long-running |
-| `pull(id, confirmRunning)` | `pull --ff-only` | Running-agent check; long-running; needs an upstream |
+| `pull(id, confirmRunning)` | `pull --ff-only --no-rebase`, with merge/rebase auto-stash disabled | Running-agent check; long-running; needs an upstream |
 | `push(id)` | `push`; with no upstream, `push -u <remote> HEAD` | Long-running; not on detached HEAD |
-| `cancel_git_operation(id)` | Terminates the operation's process tree | |
+| `cancel_git_operation(id)` | Terminates the operation's process tree; `id` is its unique operation ID | |
+| `git_operations()` | Lists running actions, workspace names and work-tree paths | |
 
 With no upstream, `<remote>` is `origin` if it exists, otherwise the only remote. Anything else is
 an error telling the user to set the upstream in a terminal.
@@ -149,7 +147,8 @@ D31 said "No fetch or network operation is added". This reverses it (D46).
 
 ### Long-running operations
 
-`commit` (hooks can take minutes), `switch_branch`, `fetch`, `pull` and `push` use a separate path:
+Every Git write uses a separate path (D49 widened it from `commit`, `switch_branch`, `fetch`, `pull`
+and `push`, because `switch -c` runs `post-checkout` and `add` can run a slow filter):
 
 - **They don't hold the lifecycle lock.** It's shared with agent starts, so holding it during a pull
   would block every agent start until the network finished.
@@ -158,7 +157,7 @@ D31 said "No fetch or network operation is added". This reverses it (D46).
   keeps D33's protection against a held working directory. Reads may run alongside it.
 - **Cancellable, with a timeout.** `Command::output` can do neither, so this needs a spawn-and-wait
   runner that terminates the whole process tree (hooks, `ssh`). Start with a 10-minute timeout, and
-  a Cancel button in the UI. A cancelled command can leave `index.lock` behind; Git's next error
+  a Cancel button in the UI (8e; 8c has only the timeout). Quitting warns while one runs (8e). A cancelled command can leave `index.lock` behind; Git's next error
   explains that.
 - **No credential prompts in the app.** `GIT_TERMINAL_PROMPT=0` stays. `core.sshCommand` is not
   overridden. If Git needs something the app can't provide, the error suggests running the command
@@ -209,7 +208,7 @@ interface Pane { id: string; agentId: string | null; changesWorkspaceId: string 
 
 ### New components (`features/git/`)
 
-- **`ChangesPane.svelte`:** branch menu, ahead/behind, scope switch, view switch, file list, commit
+- **`ChangesPane.svelte`:** branch menu, ahead/behind, view switch, file list, commit
   box, action status line, Refresh.
 - **`PatchView.svelte` and `patch.ts`:** Git output, drawn as text nodes (never HTML) so file contents
   can't inject markup.
@@ -217,23 +216,24 @@ interface Pane { id: string; agentId: string | null; changesWorkspaceId: string 
     returns to headers on `diff --git`. So a deleted line reading `-- x` isn't taken for a header.
     It strips a trailing `\r`.
   - Lines wrap in narrow panes and scroll sideways in wide ones.
-- **`DiffView.svelte` and `languages.ts`:** the CodeMirror view, loaded with `await import()` so it's
+- **`DiffView.svelte`, `hunks.ts` and `languages.ts`:** the CodeMirror view, loaded with `await import()` so it's
   a separate chunk that narrow panes never download. If loading fails, Git output plus one line
   explaining why. Unchanged regions collapse. No accept/reject controls. Svelte has no first-party
   language pack, so `.svelte` uses HTML mode.
-- **`BranchMenu.svelte`:** local branches and a new-branch field.
+- **`BranchMenu.svelte`:** local branches and a new-branch field, from `workspace_branches` (D49).
 
 Staged state shows as a checkbox per file: indeterminate when a file has both staged and unstaged
 changes, and absent for files with nothing uncommitted. Clicking an indeterminate box stages the
 rest. Commit is disabled while `status()` reports conflicts, with a line saying to resolve them in
 an agent or terminal.
 
-Line counts come from Git and highlighting from CodeMirror's own diff, so the two can differ slightly
-around moved lines. This is acceptable for review.
+Line counts and the highlighted view's changes both come from Git (D48, which reverses this plan's use
+of CodeMirror's own diff).
 
 ### Send to agent (8d)
 
-Frontend-only. The action adds a reference to an agent's prompt and **never submits it**. It then
+The action is frontend-only; 8d adds `repoRoot` to `workspace_changes` so subfolder workspaces can
+resolve paths (D52). The action adds a reference to an agent's prompt and **never submits it**. It then
 focuses that terminal for the user to finish the sentence and press Enter.
 
 - **What it sends.** One line, ending in a space and no newline: `src/foo.rs:12-20 `. Plain paths and
@@ -263,6 +263,10 @@ Three safety rules, from reading `@xterm/xterm`'s `Clipboard.ts` and `TerminalVi
    `{ paste, ready }` handle per session, in a new `terminal/references.ts`. If the agent isn't in a
    pane, it's shown first, without replacing the Changes pane.
 
+Implemented in 8d: **Send file** is also available above either view, including binary files and
+deletions. Stopping sessions aren't targets. If all four panes show Changes, Send refuses with a
+message asking for room for the terminal; it doesn't replace a Changes pane.
+
 The formatting, sanitizing and path conversion are pure functions with unit tests, including a
 fixture containing `ESC[201~`.
 
@@ -273,7 +277,7 @@ Under Phase 7, a viewer's input is dropped, so on a remote browser Send requires
 Each sub-phase ends with a report, like Phases 1–6. Each is usable on its own. The order puts
 read-only work first, and 8b or 8d could slip without blocking the others.
 
-1. **8a: Git output view.** Scopes, `workspace_changes`, `file_patch`, the capped runner, the parser,
+1. **8a: Git output view.** `workspace_changes`, `file_patch`, the capped runner, the parser,
    the pane model, `ChangesPane` (read-only), Review changes button, `workspace-changed`, env
    hardening. Spec and decision updates were made with this plan.
 2. **8b: highlighted diffs.** CodeMirror, `file_sides`, lazy loading, Unified and Split, theme mapping.
@@ -281,7 +285,8 @@ read-only work first, and 8b or 8d could slip without blocking the others.
 3. **8c: local Git.** Stage, unstage, commit, checkout, new branch, the long-running runner, the busy
    guard, the running-agent check.
 4. **8d: Send to agent.**
-5. **8e: network Git.** Fetch, pull, push, cancel. Windows credential testing.
+5. **8e: network Git.** Fetch, pull, push, cancel. A warning on quit while a Git action runs, listing
+   them like the running-agent warning. Windows credential testing.
 
 ## Verification
 
@@ -290,8 +295,8 @@ read-only work first, and 8b or 8d could slip without blocking the others.
 - **Parser fixtures** captured from real Git: renames, binary files, spaces, tabs, newlines and
   Unicode in paths, literal `*` and `:(top)` names.
 - **Integration tests against temporary real repos** (`tests/git_changes.rs`):
-  - both scopes with edits, deletes, renames, binary and untracked files;
-  - no commits yet, detached HEAD, on the main branch, no merge base;
+  - edits, deletes, renames, binary and untracked files;
+  - no commits yet, detached HEAD;
   - a workspace in a repo subfolder, and a linked worktree;
   - `core.autocrlf=true` (no whole-file diffs), `diff.external` and `color.ui=always` set (ignored);
   - staging `a*b.txt` leaves `aXb.txt` alone;
@@ -350,7 +355,10 @@ Git 2.51.0 on Windows. Nothing here has run inside the app yet.
 | `switch --no-guess rem` | Refused |
 | `commit` with nothing staged | Exits 1; reason on stdout, stderr empty |
 | Failing `pre-commit` hook | Hook's stdout and stderr both arrive on stderr |
-| `restore --staged` with no commits | Fails; `rm --cached` works |
+| `restore --staged` with no commits | Fails; `rm --cached` works unless the file was edited since staging (D49) |
+| `add -- old new` after `git mv old new` | Fails: `old` matches nothing, and nothing is staged |
+| `reset -q -- <paths>` with no commits, an edited file or an unknown name | Works; exits 0 |
+| `switch -c <branch>` | Runs `post-checkout` |
 | `diff <empty tree>` with no commits | Works; `diff HEAD` fails |
 | `pull --ff-only` on diverged branches | Refused: "Not possible to fast-forward" |
 | Patch vs both full files, for a sample `mod.rs` change | About 2.7 KB vs 29 KB |

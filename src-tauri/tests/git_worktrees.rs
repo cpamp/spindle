@@ -65,6 +65,7 @@ impl Env {
                 name: None,
                 branch: branch.into(),
                 new_branch,
+                base_branch: None,
                 path: None,
             })
             .unwrap()
@@ -126,6 +127,7 @@ fn create_new_and_existing_list_import_and_persist_with_spaces_and_slashes() {
             name: Some("Slash branch".into()),
             branch: "feature/new".into(),
             new_branch: true,
+            base_branch: None,
             path: Some(
                 env.dir
                     .join("explicit worktree with spaces")
@@ -175,6 +177,88 @@ fn create_new_and_existing_list_import_and_persist_with_spaces_and_slashes() {
         Box::new(NoEvents),
     );
     assert_eq!(env.manager.tree().unwrap(), restarted.tree().unwrap());
+}
+
+#[test]
+fn selected_starting_branch_controls_new_worktree_and_project_default() {
+    let env = Env::new();
+    let base = env.create("feature/base", true);
+    let base_path = Path::new(&base.path);
+    std::fs::write(base_path.join("base-only.txt"), "from selected branch\n").unwrap();
+    run(base_path, &["add", "."]);
+    run(base_path, &["commit", "-m", "base branch commit"]);
+
+    let repo = env.manager.project_git(&env.project).unwrap().unwrap();
+    assert_eq!(repo.current_branch.as_deref(), Some("main"));
+    let workspace = env
+        .manager
+        .create_worktree(NewWorktree {
+            project_id: env.project.clone(),
+            feature_id: None,
+            name: None,
+            branch: "feature/from-base".into(),
+            new_branch: true,
+            base_branch: Some("feature/base".into()),
+            path: None,
+        })
+        .unwrap();
+    assert_eq!(
+        run(Path::new(&workspace.path), &["rev-parse", "HEAD"]),
+        run(base_path, &["rev-parse", "HEAD"])
+    );
+    assert!(Path::new(&workspace.path).join("base-only.txt").is_file());
+    assert!(!env.root.join("base-only.txt").exists());
+
+    let linked_project = env
+        .manager
+        .create_project(NewProject {
+            name: "Linked project".into(),
+            root_path: base.path.clone(),
+            add_root_workspace: false,
+        })
+        .unwrap();
+    assert_eq!(
+        env.manager
+            .project_git(&linked_project.id)
+            .unwrap()
+            .unwrap()
+            .current_branch
+            .as_deref(),
+        Some("feature/base")
+    );
+    run(base_path, &["checkout", "--detach"]);
+    assert_eq!(
+        env.manager
+            .project_git(&linked_project.id)
+            .unwrap()
+            .unwrap()
+            .current_branch,
+        None
+    );
+
+    for base_branch in ["missing", "--bad", "HEAD"] {
+        assert!(
+            env.manager
+                .create_worktree(NewWorktree {
+                    project_id: env.project.clone(),
+                    feature_id: None,
+                    name: None,
+                    branch: "feature/invalid-base".into(),
+                    new_branch: true,
+                    base_branch: Some(base_branch.into()),
+                    path: None,
+                })
+                .is_err()
+        );
+    }
+    assert!(
+        !env.manager
+            .project_git(&env.project)
+            .unwrap()
+            .unwrap()
+            .branches
+            .contains(&"feature/invalid-base".into())
+    );
 }
 
 #[test]
@@ -455,6 +539,7 @@ fn protects_main_locked_invalid_branches_and_existing_directories_and_nonrepos()
                     name: None,
                     branch: branch.into(),
                     new_branch: true,
+                    base_branch: None,
                     path: None
                 })
                 .is_err()
@@ -468,6 +553,7 @@ fn protects_main_locked_invalid_branches_and_existing_directories_and_nonrepos()
                 name: None,
                 branch: "existing/destination".into(),
                 new_branch: true,
+                base_branch: None,
                 path: Some(env.root.to_string_lossy().into())
             })
             .is_err()
@@ -519,6 +605,7 @@ fn configured_location_collision_and_ignored_only_removal() {
                 name: None,
                 branch: "a-b".into(),
                 new_branch: true,
+                base_branch: None,
                 path: None
             })
             .is_err()

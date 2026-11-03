@@ -3,7 +3,7 @@
 //! Windows: a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Descendants join the job
 //! automatically, and if this process dies the OS closes the handle and kills the tree.
 //! Unix (unverified for now): the PTY child is a session leader, so its process group is
-//! signalled.
+//! signalled. A plain child must be spawned with `process_group(0)` to be one.
 
 use std::io;
 
@@ -40,6 +40,36 @@ impl ProcessTree {
                 .ok_or_else(|| io::Error::other("child has no pid"))?;
             self.pgid
                 .store(pid as i32, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// Puts a plain child into this tree. Anything it started before this call stays outside on
+    /// Windows, which is why this comes straight after the spawn.
+    pub fn adopt_process(&self, child: &std::process::Child) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            self.job.assign(child.as_raw_handle())
+        }
+        #[cfg(unix)]
+        {
+            self.pgid
+                .store(child.id() as i32, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    /// The child has finished. Whatever it deliberately left running is no longer ours to kill, so
+    /// dropping the tree leaves it alone.
+    pub fn release(&self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            self.job.keep_on_close(true)
+        }
+        #[cfg(unix)]
+        {
+            self.pgid.store(0, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
     }
@@ -97,13 +127,21 @@ mod windows {
                 return Err(io::Error::last_os_error());
             }
             let job = Self(handle);
+            job.keep_on_close(false)?;
+            Ok(job)
+        }
+
+        /// Whether processes outlive the job's handle.
+        pub fn keep_on_close(&self, keep: bool) -> io::Result<()> {
             // SAFETY: zeroed is a valid initial value for this plain C struct.
             let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if !keep {
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            }
             // SAFETY: `info` is the struct matching the information class, with its exact size.
             let ok = unsafe {
                 SetInformationJobObject(
-                    job.0,
+                    self.0,
                     JobObjectExtendedLimitInformation,
                     (&raw const info).cast(),
                     size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -112,7 +150,7 @@ mod windows {
             if ok == 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(job)
+            Ok(())
         }
 
         pub fn assign(&self, process: RawHandle) -> io::Result<()> {

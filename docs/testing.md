@@ -3,10 +3,11 @@
 This file has three parts:
 
 1. **Full manual Windows checklist** (all phases). Run it before calling a build done.
-2. **Phase 6 verification** (latest run).
+2. **Phase 6 verification** (last full run). Phase 8's are in `docs/phase8a-report.md` and
+   `docs/phase8b-report.md`, `docs/phase8c-report.md` and `docs/phase8d-report.md`.
 3. **Per-phase records** (Phase 1–5) below them: what was run then, with versions.
 
-## Full manual Windows checklist (Phases 1–6)
+## Full manual Windows checklist (Phases 1–6, 8a–8d)
 
 **Setup.** Windows 11. Run `npm ci`, then `npm run tauri dev` (or a release build from
 `npm run tauri build -- --no-bundle`). Use a throwaway data folder: `set
@@ -46,7 +47,7 @@ Optional installed-CLI smoke: `cargo test --test sessions phase2_installed_provi
 | 3.5 | Deletes | Delete agent, workspace (refused while running), feature (ungroups), project | Only app records go; folders untouched |
 | 3.6 | Resume | Claude: New session, send a short prompt, `/exit`, Resume | Earlier exchange is shown. Codex: enter the conversation ID in Edit agent, Resume |
 | **4** | **Git and worktrees (Phase 4)** | | |
-| 4.1 | Create | New workspace → Create Git worktree → new branch `feature/check` (slash) | `…repo.worktrees\branch-feature-check`; branch shown in Git panel |
+| 4.1 | Create | New workspace → Create Git worktree → new branch `feature/check` (slash) | `…repo.worktrees\branch-feature-check`; branch shown in the Git tab |
 | 4.2 | Existing branch | Create from the existing local branch; try a bad branch name and an existing destination | Created; bad inputs refused with messages; files intact |
 | 4.3 | Import | Forget workspace, then Import existing Git worktree; import again | Imported; duplicate refused |
 | 4.4 | Status | Agent in the worktree: `echo x>tracked.txt`, `echo y>"new file.txt"`; Refresh Git; edit a file outside the app, refocus | Both files listed; refresh on focus; no timer polling |
@@ -80,7 +81,84 @@ Optional installed-CLI smoke: `cargo test --test sessions phase2_installed_provi
 | 6.18 | Theme | Settings → Theme: Light, Save; then Dark | UI and terminals switch immediately; persists across restart |
 | 6.19 | Errors | Start an agent whose CLI path is wrong; stop an agent twice quickly; Remove worktree with a bad state | Readable message in the error bar or dialog every time; Dismiss clears it |
 | 6.20 | Startup error | Quit; replace `agent-organizer.sqlite3` in the data folder with a text file; start a **release** build | Message box "Agent Organizer couldn't start" with the reason and path; exit; restore the file afterwards |
-| 6.21 | Visual | Look at sidebar, panes, dialogs, Git panel in both themes and at ~1000×600 | Consistent spacing; readable dots/badges; headers wrap instead of clipping; empty states everywhere |
+| 6.21 | Visual | Look at sidebar, panes, dialogs, review view in both themes and at ~1000×600 | Consistent spacing; readable dots/badges; headers wrap instead of clipping; empty states everywhere |
+
+### 8a. Reviewing changes
+
+| # | Area | Steps | Expected |
+|---|---|---|---|
+| 8.1 | Open | Select an agent in a Git workspace; click **Review**, then **Show agent**, then the Agents tab | The Git tab opens on that workspace and takes focus. The agent appears beside the changes with its scrollback, and returns to its pane in the Agents tab, still running |
+| 8.2 | Speed | On a large repo on NTFS, with Defender on, press Refresh; time it | Record the time. It may be much slower than WSL's filesystem |
+| 8.3 | Kinds of change | Edit, delete, rename (`git mv`) and add a file; change a binary file | Each is listed with its status and counts, and shows a patch |
+| 8.4 | Uncommitted only | In a linked worktree with a commit and an uncommitted edit, open Changes | Only the uncommitted edit is listed. There's no scope switch |
+| 8.5 | Width | Review at full width, with an agent docked, and in a window at minimum size | Narrow views stack the list above a wrapping patch and stack the agent below the changes; wide views put them side by side and scroll sideways |
+| 8.6 | Turn end | Agent docked in a review. Ask Claude Code, then Codex, to create a file | The changes and workspace list update when the turn ends, with no click or refocus |
+| 8.7 | Agents and panes | In the Git tab, press Ctrl+1; restart the app | The shortcut returns to the Agents tab and shows the agent. A restart returns to the Agents tab |
+| 8.8 | Names | Paths with spaces and Unicode, and slash branch names | Listed and patched correctly; Unicode is readable in the patch header |
+| 8.9a | Workspace switching | Start a commit on a slow hook; switch workspaces while it's queued. Type a commit message, switch away and back | The commit lands in the original workspace. The typed message comes back |
+| 8.9b | Git tab | Use **Review changes** on a workspace; change project in the dropdown, including one with no workspaces; go to Agents and back | Opens on that workspace. The list follows the project. Returning restores the workspace and any docked agent |
+| 8.9 | Big patch | Add a text file over 1 MiB; select it | A notice says only the first 1 MiB is shown; the UI stays usable; Task Manager shows no `git.exe` left over |
+| 8.10 | Themes | Both themes, with a patch showing | Readable additions, deletions and hunk headers in each |
+
+### 8b. Highlighted diffs
+
+| # | Area | Steps | Expected |
+|---|---|---|---|
+| 8.11 | CSP | In a **release** build, with DevTools open if available, open a highlighted diff in Unified and Split | Colours and collapsed regions appear; no Content-Security-Policy violation in the console |
+| 8.12 | Default by width | Clear the saved choice (`localStorage` `diff-mode`). Review at full width, then with an agent docked, then in a small window | Wide: Unified, and Split is offered. Under 900 px: Unified, no Split. Under 600 px: Git output |
+| 8.13 | Load on demand | Fresh start, small window, Changes under 600 px wide. In DevTools' Network tab, select files; then click **Unified** | No `DiffView` chunk until **Unified** is clicked |
+| 8.14 | Views | Open a `.rs`, `.ts`, `.svelte`, `.md`, `.cs`, `.cshtml` and `web.config` file in Unified and Split; click an "unchanged lines" bar | Colours match the terminal's. Changes are red and green. The bar expands. Typing changes nothing. There are no accept/reject buttons |
+| 8.15 | Remembered | Choose Split; restart the app. Then narrow the pane | Split comes back. Narrower than 900 px it's Unified; narrower than 600 px, Git output. Split returns when there's room |
+| 8.16 | Fallbacks | Select a binary file, a file over 1 MiB, an LFS-tracked file, a line-ending-only change, a rename with no edit, and a symlink | Git output with one line saying why. An LFS file makes no network request (no `git-lfs.exe` in Task Manager) |
+| 8.17 | Agent working | Scroll down a highlighted file with an agent beside it. Have the agent edit that file, then an unrelated one | The view updates at the end of the turn and stays near the same line. The unrelated edit doesn't disturb it |
+| 8.18 | Line endings | With `core.autocrlf=true` and a CRLF file, change one line | One line is marked, not the whole file |
+| 8.19 | Heavy change | Change thousands of scattered lines in a large file, with a terminal printing beside it. Select it, scroll it, then compare the counts in the list with the marked lines | The view opens within about a second, the terminal never visibly stalls, and the marks match Git's counts |
+| 8.20 | Themes | Switch theme with a highlighted diff open, in Unified and Split | The open view restyles at once and stays readable |
+
+### 8c. Local Git
+
+| # | Area | Steps | Expected |
+|---|---|---|---|
+| 8.21 | Stage | Click the box on an edit, a deleted file, an untracked file and a rename; click a partly staged box | Each ticks at once and `git status` agrees. A partly staged file becomes fully staged. Clicking again unstages |
+| 8.22 | Commit | Stage a file; type a message starting with `-`; press Ctrl+Enter | The commit has that exact message, the box empties, and the list and workspace row update |
+| 8.23 | Refusals | Commit with nothing staged; with a failing `pre-commit`; during a merge conflict | Git's reason is shown, including the hook's output. During a conflict Commit is disabled, says why, and that file's box is disabled |
+| 8.24 | Slow hook | Add a `pre-commit` that sleeps for 30 s. Commit, then start another agent and press Refresh | "Committing…" shows. The agent starts at once. Refresh works. Stage and branch controls wait |
+| 8.25 | Signing | With `commit.gpgsign=true` and a key that needs a passphrase, commit | It works or fails with a readable error. It never waits silently past 10 minutes |
+| 8.26 | Hook tools | Use a `pre-commit` that runs a real tool from your PATH, such as `npx lint-staged`, starting the app from the Start menu | It behaves as it does in a terminal, or the error says the tool wasn't found |
+| 8.31 | Removal | During a slow hook in a worktree, choose Remove worktree | Refused with a message. It works once the hook finishes |
+| 8.32 | Timeout | Add a `pre-commit` that sleeps for an hour, and commit; wait 10 minutes | It stops with a message. Task Manager shows no `git.exe` or `sh.exe` left from it |
+
+### 8d. Send to agent
+
+These rows are pending manual Windows verification; see `docs/phase8d-report.md` for automated checks.
+
+| # | Area | Steps | Expected |
+|---|---|---|---|
+| 8.33 | Hunk and file | With one running agent, click a Git hunk's Send, then Send file | The terminal is focused with the path/range and a trailing space. Nothing is submitted |
+| 8.34 | Selection | Select current lines in Unified, then the right side of Split; select only the left side; clear the selection | Send selection uses current lines. A selection ending at the next line's start excludes it. Left-only and empty selections send the whole file |
+| 8.35 | Targets | Try with zero, one and several agents, including a stopping agent and an agent in another workspace | Zero disables with a reason; one sends directly; several offer a keyboard-accessible menu. Stopping and other-workspace agents are excluded |
+| 8.36 | Hidden terminal | Send to an agent not in a pane, with substantial scrollback; close its pane or restart it while replay is pending | The agent docks beside Changes; delivery waits for replay and happens once. Closing or replacing the session reports failure and doesn't send to the replacement |
+| 8.37 | Deleted hunks | Send a zero-current-line hunk to Claude Code, Codex, PowerShell and `cmd`; repeat with a hunk containing literal `ESC[201~`, CR, DEL and C1 bytes | Multiline text is refused when bracketed paste is off. When on, controls are stripped, the hunk is fenced, and nothing is submitted. An oversized hunk is capped at 16 KiB with a notice |
+| 8.38 | Paths | Send from a subfolder workspace, a linked worktree and a UNC folder; use spaces and Unicode; test a control-character filename on a filesystem supporting it | Paths resolve from the target session's folder, using `../` as needed. Control-character paths are refused |
+| 8.39 | Docking and errors | With one agent docked, Send to another; then simulate a failed attachment or input write | The target replaces the docked agent. Delivery failures remain visible in the app's error bar |
+
+### 8e. Network Git and cancellation
+
+These rows require manual Windows desktop verification. Automated local remotes, HTTP authentication
+challenges, credential-helper waits and SSH command shims are recorded in `docs/phase8e-report.md`.
+Use throwaway repositories for cancellation and divergence tests.
+
+| # | Area | Steps | Expected |
+|---|---|---|---|
+| 8.40 | Fetch and pull | Push a commit from a second clone; Fetch, then Pull | Fetch updates behind count only; Pull fast-forwards files and clears behind count |
+| 8.41 | Pull guards | Pull with a running agent; cancel, then Pull anyway. Repeat after diverging branches and with overlapping dirty edits | Names the agent; Cancel changes nothing. Confirmed clean pull works; divergence/overwrites are refused, without auto-stash or rebase |
+| 8.42 | First push | Push a new branch with origin, a sole differently named remote, no remote, two non-origin remotes, then detached HEAD | First two set upstream. Others refuse with a readable reason. Non-fast-forward rejection stays rejected |
+| 8.43 | HTTPS credentials | From a Start-menu launch, fetch/pull/push an HTTPS test remote with cached credentials, then an account needing Git Credential Manager's own window | Works or shows Git's reason and terminal hint. The app never asks for a password. Record GCM window behavior |
+| 8.44 | SSH credentials | Fetch/pull/push over SSH using a passphrase-protected key, an unknown host and a configured core.sshCommand | Existing SSH config is respected. Each works or errors clearly. A wait always responds to Cancel |
+| 8.45 | Cancel tree | Run a hanging pre-push/pre-commit hook or filter that starts a child; Cancel | Git and its children exit; UI stays responsive. Files/remote refs may already have changed. A leftover lock is reported, never deleted automatically |
+| 8.46 | Left the tab | Go to the Agents tab during a slow action; use the global Cancel control; reopen Changes | The action remains listed until cleanup, cancels once and the reopened pane refreshes |
+| 8.47 | Quit | With Git actions in two worktrees and a running agent, close the app; dismiss, then close and confirm. Repeat with no sessions | Dialog lists action/workspace/path and sessions. Dismiss leaves work running. Confirm stops the trees before exit |
+| 8.48 | Completion race | Let an action finish while the quit dialog is open; dismiss or confirm. Start a new action after a previous cancellation completed | No stuck dialog or accidental cancellation of the new action; all controls recover |
 
 ### Run log
 

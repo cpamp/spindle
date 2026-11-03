@@ -1,0 +1,12 @@
+1	1	:(top)x.txt\0
+1	1	a*b.txt\0
+-	-	bin.dat\0
+1	1	new
+line.txt\0
+0	0	\0
+old.txt\0
+new name.txt\0
+1	1	staged.txt\0
+2	1	tab	here.txt\0
+0	1	with space.txt\0
+1	1	ünï.txt\0

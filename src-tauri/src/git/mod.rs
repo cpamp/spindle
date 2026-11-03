@@ -1,7 +1,14 @@
-//! The only Git process boundary. No shell, hooks or terminal output parsing.
+//! The only Git process boundary. No shell or terminal output parsing. Reads run no hooks; `commit`
+//! `switch` and `push` (`actions.rs`) run the user's Git hooks, deliberately.
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+pub mod actions;
+pub mod changes;
+
+/// The most of Git's output kept for an error message. A hook's reason is usually at its end.
+const MESSAGE_LIMIT: usize = 16 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
@@ -11,12 +18,16 @@ pub enum GitError {
     Failed(String),
     #[error("Git returned invalid {0} output.")]
     Parse(&'static str),
+    /// Refused before running Git; the text is complete on its own.
+    #[error("{0}")]
+    Refused(String),
 }
 type Result<T> = std::result::Result<T, GitError>;
 
 #[derive(Debug, Clone)]
 pub struct Git {
     root: PathBuf,
+    cancellation: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -52,6 +63,7 @@ pub struct Status {
 #[serde(rename_all = "camelCase")]
 pub struct Repository {
     pub branches: Vec<String>,
+    pub current_branch: Option<String>,
     pub worktrees: Vec<Worktree>,
     pub default_location: String,
 }
@@ -63,6 +75,9 @@ impl Git {
         Self::checked(output)
     }
     fn output(path: &Path, args: &[&str]) -> Result<Output> {
+        Ok(Self::command(path, args).output()?)
+    }
+    fn command(path: &Path, args: &[&str]) -> Command {
         let mut command = Command::new("git");
         command
             .current_dir(path)
@@ -76,6 +91,8 @@ impl Git {
             "GIT_WORK_TREE",
             "GIT_INDEX_FILE",
             "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         ] {
             command.env_remove(key);
         }
@@ -84,15 +101,13 @@ impl Git {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
-        Ok(command.output()?)
+        command
     }
     fn checked(output: Output) -> Result<Vec<u8>> {
         if output.status.success() {
             Ok(output.stdout)
         } else {
-            Err(GitError::Failed(
-                String::from_utf8_lossy(&output.stderr).trim().into(),
-            ))
+            Err(failure(&output.stdout, &output.stderr))
         }
     }
     pub fn detect(path: &Path) -> Result<Option<Self>> {
@@ -104,10 +119,26 @@ impl Git {
             }
             Self::checked(result)?;
         }
-        Ok(Some(Self { root: path.into() }))
+        Ok(Some(Self {
+            root: path.into(),
+            cancellation: None,
+        }))
     }
     fn run(&self, args: &[&str]) -> Result<Vec<u8>> {
         Self::run_at(&self.root, args)
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    /// The same repository, run from the top of its work tree. A workspace can be a subfolder.
+    pub fn at_toplevel(&self) -> Result<Self> {
+        let bytes = self.run(&["rev-parse", "--show-toplevel"])?;
+        let path = std::str::from_utf8(&bytes)
+            .map_err(|_| GitError::Parse("toplevel (non-UTF-8 path)"))?;
+        Ok(Self {
+            root: path.trim_end_matches(['\r', '\n']).into(),
+            cancellation: self.cancellation.clone(),
+        })
     }
     pub fn branches(&self) -> Result<Vec<String>> {
         let bytes = self.run(&[
@@ -119,6 +150,14 @@ impl Git {
             .lines()
             .map(String::from)
             .collect())
+    }
+    pub fn current_branch(&self) -> Result<Option<String>> {
+        let output = Self::output(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"])?;
+        if output.status.code() == Some(1) {
+            return Ok(None);
+        }
+        let bytes = Self::checked(output)?;
+        Ok(Some(String::from_utf8_lossy(&bytes).trim().into()))
     }
     pub fn worktrees(&self) -> Result<Vec<Worktree>> {
         let mut entries =
@@ -149,11 +188,26 @@ impl Git {
         self.run(&["check-ref-format", "--branch", branch])?;
         Ok(())
     }
-    pub fn add(&self, path: &str, branch: &str, new_branch: bool) -> Result<()> {
+    pub fn add(
+        &self,
+        path: &str,
+        branch: &str,
+        new_branch: bool,
+        base_branch: Option<&str>,
+    ) -> Result<()> {
         self.validate_branch(branch)?;
         if !new_branch && !self.branches()?.iter().any(|b| b == branch) {
             return Err(GitError::Failed("Choose an existing local branch.".into()));
         }
+        if let Some(base) = base_branch {
+            self.validate_branch(base)?;
+            if !new_branch || !self.branches()?.iter().any(|b| b == base) {
+                return Err(GitError::Failed(
+                    "Choose an existing local starting branch for the new branch.".into(),
+                ));
+            }
+        }
+        let base_ref = base_branch.map(|base| format!("refs/heads/{base}"));
         let mut args = vec!["worktree", "add"];
         if new_branch {
             args.extend(["-b", branch]);
@@ -161,6 +215,8 @@ impl Git {
         args.extend(["--", path]);
         if !new_branch {
             args.push(branch);
+        } else if let Some(base) = base_ref.as_deref() {
+            args.push(base);
         }
         self.run(&args)?;
         Ok(())
@@ -201,6 +257,22 @@ impl Git {
         self.run(&["worktree", "prune", "--expire", "now"])?;
         Ok(())
     }
+}
+
+/// `git commit` with nothing staged explains itself on stdout, with nothing on stderr.
+fn failure(stdout: &[u8], stderr: &[u8]) -> GitError {
+    let text = |bytes: &[u8]| {
+        let tail = &bytes[bytes.len().saturating_sub(MESSAGE_LIMIT)..];
+        String::from_utf8_lossy(tail).trim().to_string()
+    };
+    let message = Some(text(stderr))
+        .filter(|message| !message.is_empty())
+        .unwrap_or_else(|| text(stdout));
+    GitError::Failed(if message.is_empty() {
+        "It stopped without giving a reason.".into()
+    } else {
+        message
+    })
 }
 
 /// A flat portable directory name. Distinct branches may collide; creation refuses overwrite.
@@ -335,6 +407,36 @@ pub fn parse_status(bytes: &[u8]) -> Result<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_repo_redirecting_variable_is_removed() {
+        let command = Git::command(Path::new("."), &["status"]);
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().to_uppercase())
+            .collect();
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        ] {
+            assert!(removed.iter().any(|k| k == key), "{key} stays set");
+        }
+    }
+    #[test]
+    fn a_failure_explains_itself_from_whichever_stream_has_text() {
+        let message = |stdout: &[u8], stderr: &[u8]| failure(stdout, stderr).to_string();
+        assert_eq!(message(b"nothing staged\n", b""), "Git: nothing staged");
+        assert_eq!(message(b"ignored", b" hook failed\n"), "Git: hook failed");
+        assert!(message(b"", b"").contains("without giving a reason"));
+        let long = [b"x".repeat(MESSAGE_LIMIT), b"the reason".to_vec()].concat();
+        let kept = message(b"", &long);
+        assert!(kept.ends_with("the reason"));
+        assert!(kept.len() <= MESSAGE_LIMIT + "Git: ".len());
+    }
     #[test]
     fn captured_git_243_porcelain_fixtures() {
         let status = include_str!("fixtures/status-v2.txt").replace("\\0\n", "\0");

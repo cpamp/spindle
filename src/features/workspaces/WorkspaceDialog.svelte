@@ -26,12 +26,14 @@
   let checking = $state(true);
   let branch = $state("");
   let existingBranch = $state("");
-  let newBranch = $state(true);
   let importPath = $state("");
   const available = $derived(repo?.worktrees.filter((w) => !w.main && !w.bare && !w.missing) ?? []);
   const stale = $derived(repo?.worktrees.filter((w) => w.missing && !w.main && !w.locked) ?? []);
   onMount(() => {
-    projectGit(projectId).then((value) => { repo = value; }).catch((e) => { gitError = errorMessage(e); }).finally(() => { checking = false; });
+    projectGit(projectId).then((value) => {
+      repo = value;
+      existingBranch = value?.currentBranch ?? "";
+    }).catch((e) => { gitError = errorMessage(e); }).finally(() => { checking = false; });
   });
 
   async function submit() {
@@ -39,7 +41,7 @@
       await updateWorkspace(initial.id, { name, featureId: feature, path });
     } else if (kind === "worktree") {
       const created = await createWorktree({ projectId, featureId: feature, name: name.trim() || null,
-        branch: newBranch ? branch : existingBranch, newBranch, path: path.trim() || null });
+        branch, newBranch: true, baseBranch: existingBranch, path: path.trim() || null });
       ui.selectWorkspace(created.id);
     } else if (kind === "import") {
       const imported = await importWorktree({ projectId, featureId: feature, name: name.trim() || null, path: importPath });
@@ -77,17 +79,13 @@
     {/if}
   {/if}
   {#if kind === "worktree" && !initial}
-    <label class="check"><input type="checkbox" bind:checked={newBranch} /> Create a new branch from the project’s current HEAD</label>
-    {#if newBranch}
-      <label>Branch<input bind:value={branch} required placeholder="feature/my-change" spellcheck="false" /></label>
-    {:else}
-      <label>Existing branch<select bind:value={existingBranch} required>
-        <option value="" disabled>Choose a local branch</option>
-        {#each repo?.branches ?? [] as b (b)}<option value={b} disabled={repo?.worktrees.some((w) => w.branch === b)}>{b}{repo?.worktrees.some((w) => w.branch === b) ? " (checked out)" : ""}</option>{/each}
-      </select></label>
-    {/if}
+    <label>Existing branch<select bind:value={existingBranch} required>
+      <option value="" disabled>Choose a local branch</option>
+      {#each repo?.branches ?? [] as b (b)}<option value={b}>{b}</option>{/each}
+    </select></label>
+    <label>New branch<input bind:value={branch} required placeholder="feature/my-change" spellcheck="false" /></label>
     <label>Destination (optional)<input bind:value={path} placeholder="Full path to a new folder" spellcheck="false" /></label>
-    <p class="hint">Default: {repo?.defaultLocation} / branch-{(newBranch ? branch : existingBranch).replace(/[^a-zA-Z0-9_-]/g, "-") || "name"}. Existing folders are never overwritten.</p>
+    <p class="hint">Default: {repo?.defaultLocation} / branch-{branch.replace(/[^a-zA-Z0-9_-]/g, "-") || "name"}. Existing folders are never overwritten.</p>
   {:else if kind === "import"}
     <label>Existing worktree<select bind:value={importPath} required>
       <option value="" disabled>Choose a worktree</option>

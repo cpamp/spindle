@@ -4,6 +4,8 @@ import { SvelteSet } from "svelte/reactivity";
 import type { Agent } from "../services/agents";
 import type { Feature, Project, Workspace } from "../services/projects";
 import { errorMessage } from "../services/sessions";
+import { reconcileReview, type Review } from "../features/git/workspaceList";
+import { parseMode, type DiffMode } from "../features/git/viewMode";
 import * as panes from "../features/layout/layout";
 import { readStorage, writeStorage } from "./storage";
 
@@ -11,6 +13,7 @@ import { readStorage, writeStorage } from "./storage";
 const LEGACY_SELECTED_KEY = "selected-agent";
 const LAYOUT_KEY = "pane-layout";
 const COLLAPSED_KEY = "collapsed-nodes";
+const DIFF_MODE_KEY = "diff-mode";
 
 export type DialogSpec =
   | { kind: "project"; project?: Project }
@@ -44,27 +47,84 @@ export interface MenuSpec {
 class UiStore {
   /** Kept across webview reloads and app restarts; agent IDs are stable. */
   layout = $state<panes.Layout>(panes.parseLayout(readStorage("local", LAYOUT_KEY), readStorage("local", LEGACY_SELECTED_KEY)));
-  /** A workspace clicked in the sidebar (drives the Git panel until an agent is selected). */
+  /** A workspace clicked in the sidebar, until an agent is selected. */
   selectedWorkspaceId = $state<string | null>(null);
+  /** Set while the Git tab shows. Per run: the app always comes back to its agents. */
+  review = $state<Review | null>(null);
+  /** What the Git tab showed when it was left, so returning to it loses nothing. */
+  private lastReview: Review | null = null;
   readonly collapsed = new SvelteSet<string>(parseList(readStorage("local", COLLAPSED_KEY)));
+  /** The view chosen for changes; null follows the pane's width (`viewMode.ts`). */
+  diffMode = $state<DiffMode | null>(parseMode(readStorage("local", DIFF_MODE_KEY)));
   dialog = $state<DialogSpec | null>(null);
   menu = $state<MenuSpec | null>(null);
   /** The last failed action outside a dialog, shown in the app's error bar. */
   error = $state<string | null>(null);
 
-  /** The agent in the focused pane: the "focused terminal" for attention (Spec §7). */
+  /**
+   * The agent the user is looking at: the "focused terminal" for attention (Spec §7). The Git tab
+   * hides the panes, so only its docked agent counts.
+   */
   get selectedAgentId(): string | null {
-    return panes.focusedAgent(this.layout);
+    return this.review ? this.review.agentId : panes.focusedAgent(this.layout);
   }
 
-  /** Shows an agent: focuses the pane already showing it, or puts it in the focused pane. */
+  /** The workspace in focus without going through an agent: under review, or clicked. */
+  get focusedWorkspaceId(): string | null {
+    return this.review?.workspaceId ?? this.selectedWorkspaceId;
+  }
+
+  /** Shows an agent in the Agents tab: focuses the pane showing it, or the focused pane. */
   select(agentId: string | null): void {
     this.selectedWorkspaceId = null;
+    this.closeReview();
     this.setLayout(panes.showAgent(this.layout, agentId));
   }
 
   selectWorkspace(id: string): void {
     this.selectedWorkspaceId = id;
+  }
+
+  /** Opens the Git tab on this workspace. Agents in the panes keep running. */
+  openReview(workspace: Workspace): void {
+    this.selectedWorkspaceId = null;
+    this.review = { projectId: workspace.projectId, workspaceId: workspace.id, agentId: null };
+  }
+
+  /** Opens the Git tab where it was left, or else on the given workspace or project. */
+  openGit(workspace: Workspace | undefined, projectId: string | null): void {
+    if (this.lastReview) this.review = this.lastReview;
+    else if (workspace) this.openReview(workspace);
+    else this.review = { projectId, workspaceId: null, agentId: null };
+  }
+
+  /** Back to the Agents tab. */
+  closeReview(): void {
+    if (this.review?.projectId) this.lastReview = this.review;
+    this.review = null;
+  }
+
+  /** Selects a workspace in the Git tab. A docked agent stays with its own workspace. */
+  reviewWorkspace(workspaceId: string): void {
+    if (this.review && this.review.workspaceId !== workspaceId) this.review = { ...this.review, workspaceId, agentId: null };
+  }
+
+  reviewProject(projectId: string, workspaceId: string | null): void {
+    if (this.review?.projectId !== projectId) this.review = { projectId, workspaceId, agentId: null };
+  }
+
+  /** Shows an agent beside the review's changes, or none. */
+  dockAgent(agentId: string | null): void {
+    if (this.review) this.review = { ...this.review, agentId };
+  }
+
+  /** Drops deleted projects, workspaces and agents from the Git tab, showing or remembered. */
+  forgetMissingReview(projects: ReadonlySet<string>, workspaces: ReadonlySet<string>, agents: ReadonlySet<string>): void {
+    if (this.review) {
+      const next = reconcileReview(this.review, projects, workspaces, agents);
+      if (next !== this.review) this.review = next;
+    }
+    if (this.lastReview) this.lastReview = reconcileReview(this.lastReview, projects, workspaces, agents);
   }
 
   focusPane(index: number): void {
@@ -99,6 +159,11 @@ class UiStore {
   private setLayout(layout: panes.Layout): void {
     this.layout = layout;
     writeStorage("local", LAYOUT_KEY, panes.serializeLayout(layout));
+  }
+
+  setDiffMode(mode: DiffMode): void {
+    this.diffMode = mode;
+    writeStorage("local", DIFF_MODE_KEY, mode);
   }
 
   /** Expands the given tree nodes (ancestors of something to show). */

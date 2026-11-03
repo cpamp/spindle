@@ -1,7 +1,7 @@
 //! Owns every running session: creation through a provider, I/O routing, stop escalation,
 //! and status reporting. Sessions live in memory only; saved configuration lives in `store`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -34,6 +34,12 @@ pub trait SessionEvents: Send + Sync {
 
     /// An agent needs attention and isn't focused; notifications are enabled for it.
     fn notify(&self, _notification: Notification) {}
+
+    /// An agent finished a turn, so files in its workspace may have changed.
+    fn workspace_changed(&self, _workspace_id: String) {}
+
+    /// The running Git action list changed; clients reload its current snapshot.
+    fn git_operations_changed(&self) {}
 }
 
 /// What the user is looking at (D39). An agent is focused only while the window is too.
@@ -91,17 +97,27 @@ pub struct SessionManager {
     pub(super) inner: Arc<Inner>,
 }
 
+/// An attention signal waiting for its session to be registered.
+type EarlySignal = (AttentionReason, Option<String>);
+
 pub(super) struct Inner {
     /// Saved configuration. Never holds runtime state.
     pub(super) store: Store,
     /// Serializes configuration changes with agent starts, so a check like "no agent in this
     /// workspace is running" stays true until the change is written.
     pub(super) lifecycle: Mutex<()>,
+    /// Work trees with a Git action running. They don't hold `lifecycle` while they run, so that a
+    /// slow hook can't delay agent starts. Changed only with `lifecycle` held, except to release.
+    pub(super) git_busy: Mutex<HashMap<PathBuf, super::worktrees::RunningGit>>,
     pub(super) sessions: Mutex<BTreeMap<SessionId, Arc<Entry>>>,
+    /// Signals for sessions that are still being registered. A process can ring a bell the moment
+    /// it spawns. Added to with `sessions` locked, so none can slip in after they're taken.
+    starting: Mutex<HashMap<SessionId, Vec<EarlySignal>>>,
     publish_lock: Mutex<()>,
     next_id: AtomicU64,
     pub(super) providers: ProviderRegistry,
-    events: Box<dyn SessionEvents>,
+    pub(super) events: Box<dyn SessionEvents>,
+    pub(super) shutting_down: AtomicBool,
     focus: Mutex<Focus>,
     hooks: OnceLock<Hooks>,
 }
@@ -122,7 +138,10 @@ impl SessionManager {
         let inner = Arc::new(Inner {
             store,
             lifecycle: Mutex::new(()),
+            git_busy: Mutex::new(HashMap::new()),
+            shutting_down: AtomicBool::new(false),
             sessions: Mutex::new(BTreeMap::new()),
+            starting: Mutex::new(HashMap::new()),
             publish_lock: Mutex::new(()),
             next_id: AtomicU64::new(1),
             providers,
@@ -260,6 +279,7 @@ impl SessionManager {
             .unwrap_or_else(|| default_title(&spec.program));
         let program = spec.program.display().to_string();
         let args = spec.args.clone();
+        lock(&self.inner.starting).insert(id, Vec::new());
         let term = TerminalSession::spawn(
             SpawnSpec {
                 program: spec.program,
@@ -270,7 +290,10 @@ impl SessionManager {
                 observer,
             },
             on_exit,
-        )?;
+        )
+        .inspect_err(|_| {
+            lock(&self.inner.starting).remove(&id);
+        })?;
         tracing::info!(session = id, %program, pid = ?term.pid(), "session started");
 
         let info = SessionInfo {
@@ -296,8 +319,15 @@ impl SessionManager {
             term,
         });
         let info = entry.snapshot();
-        lock(&self.inner.sessions).insert(id, entry);
+        let early = {
+            let mut sessions = lock(&self.inner.sessions);
+            sessions.insert(id, entry);
+            lock(&self.inner.starting).remove(&id)
+        };
         self.inner.publish();
+        for (reason, message) in early.into_iter().flatten() {
+            self.inner.raise(id, reason, message);
+        }
         Ok(info)
     }
 
@@ -369,9 +399,20 @@ impl SessionManager {
         Ok(())
     }
 
-    /// Stops every session (console close, then kill) and forgets them. Blocks up to
-    /// `CLOSE_GRACE` plus a little; meant for quitting the app.
+    /// Cancels Git actions and waits for cleanup, then stops every session (console close,
+    /// then kill) and forgets them. Meant for quitting the app.
     pub fn shutdown(&self) {
+        {
+            let _lifecycle = lock(&self.inner.lifecycle);
+            self.inner.shutting_down.store(true, Ordering::SeqCst);
+            for operation in lock(&self.inner.git_busy).values() {
+                operation.cancellation.store(true, Ordering::SeqCst);
+            }
+        }
+        // The runner kills and reaps the whole tree before releasing its busy guard.
+        while !lock(&self.inner.git_busy).is_empty() {
+            thread::sleep(Duration::from_millis(20));
+        }
         let entries: Vec<_> = std::mem::take(&mut *lock(&self.inner.sessions))
             .into_values()
             .collect();
@@ -421,12 +462,23 @@ impl Inner {
 
     /// A hook event or fallback signal for a session (D37).
     fn raise(&self, id: SessionId, reason: AttentionReason, message: Option<String>) {
-        let Some(entry) = lock(&self.sessions).get(&id).cloned() else {
-            return;
+        let entry = {
+            let sessions = lock(&self.sessions);
+            let Some(entry) = sessions.get(&id).cloned() else {
+                if let Some(early) = lock(&self.starting).get_mut(&id) {
+                    early.push((reason, message));
+                }
+                return;
+            };
+            entry
         };
         let Some(agent) = entry.info.agent_id.as_deref() else {
             return;
         };
+        // Before the focus filter below: a Changes pane sits beside the focused agent's terminal.
+        if reason == AttentionReason::TurnComplete {
+            self.report_workspace_changed(agent);
+        }
         if *lock(&entry.status) != SessionStatus::Running {
             return;
         }
@@ -449,6 +501,14 @@ impl Inner {
             now_ms(),
         );
         self.after_raise(&entry, raised, settings.enabled);
+    }
+
+    fn report_workspace_changed(&self, agent_id: &str) {
+        match self.store.agent(agent_id) {
+            Ok(Some(agent)) => self.events.workspace_changed(agent.workspace_id),
+            Ok(None) => {}
+            Err(e) => tracing::warn!(error = %e, "reading agent for workspace change failed"),
+        }
     }
 
     fn after_raise(&self, entry: &Entry, raised: Raised, notifications: bool) {

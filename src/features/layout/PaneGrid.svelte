@@ -18,8 +18,9 @@
   aria-label={split ? `${count} panes` : "Agent"}
 >
   {#each layout.panes as pane, index (pane.id)}
-    {@const agent = pane.agentId ? treeStore.tree.agents.find((a) => a.id === pane.agentId) : undefined}
-    {@const focused = index === layout.focused}
+    <!-- An agent docked in the review shows there instead: a session has one view. -->
+    {@const agent = pane.agentId && pane.agentId !== ui.review?.agentId ? treeStore.tree.agents.find((a) => a.id === pane.agentId) : undefined}
+    {@const focused = index === layout.focused && !ui.review}
     <!-- Clicking or tabbing into a pane makes it the target for sidebar selection and shortcuts. -->
     <div
       class="pane"

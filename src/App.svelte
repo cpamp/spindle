@@ -15,11 +15,14 @@
   import RenameDialog from "./features/projects/RenameDialog.svelte";
   import Sidebar from "./features/projects/Sidebar.svelte";
   import SettingsDialog from "./features/settings/SettingsDialog.svelte";
-  import GitPanel from "./features/git/GitPanel.svelte";
+  import GitSidebar from "./features/git/GitSidebar.svelte";
+  import ReviewView from "./features/git/ReviewView.svelte";
+  import ModeStrip from "./components/ModeStrip.svelte";
   import RemoveWorktreeDialog from "./features/git/RemoveWorktreeDialog.svelte";
   import PruneDialog from "./features/git/PruneDialog.svelte";
   import WorkspaceDialog from "./features/workspaces/WorkspaceDialog.svelte";
   import { errorMessage, isLive, onAttentionActivate, quitApp, setAttentionFocus } from "./services/sessions";
+  import { gitStore } from "./state/git.svelte";
   import { sessionStore } from "./state/sessions.svelte";
   import { settingsStore } from "./state/settings.svelte";
   import { treeStore } from "./state/tree.svelte";
@@ -28,13 +31,14 @@
   let loadError = $state<string | null>(null);
   let confirmingQuit = $state(false);
   let quitting = $state(false);
+  let checkingQuit = false;
   let quitError = $state<string | null>(null);
   let windowFocused = $state(document.hasFocus());
 
   const liveSessions = $derived(sessionStore.sessions.filter(isLive));
   const selected = $derived(treeStore.tree.agents.find((a) => a.id === ui.selectedAgentId));
-  /** The Git panel follows a clicked workspace, else the focused pane's agent. */
-  const selectedWorkspace = $derived(treeStore.tree.workspaces.find((w) => w.id === (ui.selectedWorkspaceId ?? selected?.workspaceId)));
+  /** The workspace in the Git tab, else a clicked one, else the selected agent's. */
+  const selectedWorkspace = $derived(treeStore.tree.workspaces.find((w) => w.id === (ui.focusedWorkspaceId ?? selected?.workspaceId)));
   /** Sidebar order, for Ctrl+1..9 and Ctrl+Tab. */
   const order = $derived(agentOrder(buildTree(treeStore.tree, [])));
 
@@ -45,9 +49,12 @@
     });
   });
 
-  // Panes showing an agent that was deleted (here or with its workspace/project) become empty.
+  // Panes showing an agent or workspace that was deleted (here or with its project) become empty.
   $effect(() => {
-    if (treeStore.loaded) ui.forgetMissingAgents(new Set(treeStore.tree.agents.map((a) => a.id)));
+    if (!treeStore.loaded) return;
+    const agents = new Set(treeStore.tree.agents.map((a) => a.id));
+    ui.forgetMissingAgents(agents);
+    ui.forgetMissingReview(new Set(treeStore.tree.projects.map((p) => p.id)), new Set(treeStore.tree.workspaces.map((w) => w.id)), agents);
   });
 
   $effect(() => {
@@ -64,6 +71,11 @@
     windowFocused = document.hasFocus() || windowFocused;
   }
 
+  function openGit() {
+    const projectId = treeStore.tree.projects[0]?.id ?? null;
+    ui.openGit(selectedWorkspace ?? treeStore.tree.workspaces.find((w) => w.projectId === projectId), projectId);
+  }
+
   function runShortcut(action: ShortcutAction) {
     switch (action.kind) {
       case "agent": {
@@ -76,11 +88,16 @@
         if (id) revealAgent(id);
         break;
       }
+      // The panes are hidden in the Git tab; these would change them unseen.
       case "cycle-pane":
-        ui.cyclePane(action.delta);
+        if (!ui.review) ui.cyclePane(action.delta);
         break;
       case "toggle-split":
-        ui.toggleSplit();
+        if (!ui.review) ui.toggleSplit();
+        break;
+      case "toggle-review":
+        if (ui.review) ui.closeReview();
+        else openGit();
         break;
       case "new-agent": {
         const workspaces = treeStore.tree.workspaces;
@@ -90,7 +107,7 @@
         break;
       }
       case "focus-sidebar": {
-        const nav = document.querySelector<HTMLElement>("nav[aria-label='Projects']");
+        const nav = document.querySelector<HTMLElement>("aside nav");
         nav?.querySelector<HTMLElement>(".row.selected .node, .node, button")?.focus();
         break;
       }
@@ -136,18 +153,23 @@
     };
     window.addEventListener("unhandledrejection", unhandled);
     window.addEventListener("error", uncaught);
-    // Confirm before quitting while sessions run (Spec §5). If this page isn't running, the
-    // window simply closes and the backend still stops every session on exit.
+    const gitConnection = gitStore.connect().catch((e) => { ui.error = errorMessage(e); });
+    // Query the backend even if the pane was closed or its last event hasn't arrived yet.
     const unlisten = getCurrentWindow().onCloseRequested((event) => {
-      if (liveSessions.length === 0) return;
       event.preventDefault();
-      confirmingQuit = true;
+      if (quitting || confirmingQuit || checkingQuit) return;
+      checkingQuit = true;
+      void gitStore.refresh().then((operations) => {
+        if (liveSessions.length || operations.length) confirmingQuit = true;
+        else void confirmQuit();
+      }).catch((e) => { quitError = errorMessage(e); }).finally(() => { checkingQuit = false; });
     });
     return () => {
       window.removeEventListener("focus", refresh);
       window.removeEventListener("keydown", onKeydown, { capture: true });
       window.removeEventListener("unhandledrejection", unhandled);
       window.removeEventListener("error", uncaught);
+      void gitConnection.then((stop) => stop?.());
       void unlisten.then((f) => f());
       void unlistenFocus.then((f) => f());
       void unlistenActivate.then((f) => f());
@@ -167,11 +189,22 @@
 </script>
 
 <div class="app">
+  <ModeStrip onGit={openGit} />
   <aside>
-    <Sidebar />
+    {#if ui.review}<GitSidebar review={ui.review} />{:else}<Sidebar />{/if}
   </aside>
   <main>
-    <LayoutBar />
+    {#if gitStore.operations.length}
+      <div class="git-operations" aria-label="Running Git actions">
+        {#each gitStore.operations as operation (operation.id)}
+          <div>
+            <span title={operation.path}>{operation.action} · {operation.workspaceName}</span>
+            <button disabled={gitStore.cancelling.includes(operation.id)} onclick={() => void gitStore.cancel(operation.id)}>{gitStore.cancelling.includes(operation.id) ? "Cancelling…" : "Cancel Git action"}</button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+    {#if !ui.review}<LayoutBar />{/if}
     {#if loadError || quitError || ui.error}
       <div class="error-bar" role="alert">
         <span>
@@ -187,11 +220,14 @@
           }}>×</button>
       </div>
     {/if}
-    <div class="agent-area">
+    <!-- Hidden, not removed: leaving the Git tab mustn't re-attach and replay every terminal. -->
+    <div class="agent-area" class:hidden={!!ui.review}>
       <PaneGrid />
     </div>
-    {#if selectedWorkspace}
-      {#key selectedWorkspace}<GitPanel workspace={selectedWorkspace} />{/key}
+    {#if ui.review}
+      <div class="agent-area">
+        <ReviewView review={ui.review} />
+      </div>
     {/if}
   </main>
 </div>
@@ -215,9 +251,10 @@
   {/key}
 {/if}
 
-{#if confirmingQuit && liveSessions.length > 0}
+{#if confirmingQuit}
   <QuitDialog
     sessions={liveSessions}
+    operations={gitStore.operations}
     {quitting}
     onConfirm={confirmQuit}
     onCancel={() => (confirmingQuit = false)}
@@ -225,9 +262,11 @@
 {/if}
 
 <style>
+  .git-operations { flex: none; padding: 4px 12px; border-bottom: 1px solid var(--border); }
+  .git-operations > div { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
   .app {
     display: grid;
-    grid-template-columns: 280px 1fr;
+    grid-template-columns: 44px 280px minmax(0, 1fr);
     height: 100vh;
   }
   aside {
@@ -245,6 +284,7 @@
     min-height: 0;
   }
   .agent-area { flex: 1; min-height: 0; }
+  .agent-area.hidden { display: none; }
   .error-bar {
     display: flex;
     flex: none;

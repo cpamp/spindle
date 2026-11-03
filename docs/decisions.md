@@ -546,7 +546,7 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
 
 ### D46. Reverse the Git scope limit: review changes and basic Git actions, before Phase 7
 - **Decision:** Spec §8 no longer rules out commit, push and diff viewers, and D31's "no network
-  operation" no longer holds. In scope: viewing changes (uncommitted, or branch vs main), stage,
+  operation" no longer holds. In scope: viewing changes (uncommitted only, since D50), stage,
   unstage, commit, checkout, new branch, fetch, `pull --ff-only`, push, and sending a file and line
   reference to a running agent's prompt. Phase 8 ships before Phase 7. Phase 7 gains a phone layout,
   and Git write commands start as desktop-only there. Design: `docs/phase8-plan.md`. Dependencies and
@@ -557,3 +557,269 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
 - **Reason:** Reviewing and landing agents' work is part of organizing them, and doing it requires
   leaving the app today. Merging, rebasing and resolving conflicts stay with the CLIs and terminals
   (Spec §1).
+
+## Phase 8a (2026-11-01)
+
+### D47. Git output view: how the plan's rules landed
+- **Decision:** `git/changes.rs` holds scopes, `changes` and `file_patch`, and stays inside the one
+  Git process boundary. Beyond what `docs/phase8-plan.md` states:
+  - `workspace_changes` also returns the branch, upstream, ahead/behind, the main branch and the
+    reason the branch scope is unavailable, so one call draws the pane. A non-repository is `None`.
+    The pane falls back to `uncommitted` if the branch scope stops being available.
+  - `file_patch` works out by itself whether a path is untracked: plain diff first, then
+    `ls-files --others --exclude-standard`, then `--no-index`. So the frontend can't use it to read
+    ignored files or anything under `.git`, whatever path it sends.
+  - `--no-index` exit 1 doesn't always mean "differences": an unreadable path also exits 1, with only
+    stderr. A nested repository (`? name/`) makes `--no-index` fail, so it gets an empty patch.
+  - `git rm --cached` makes one path both deleted and untracked. It's listed once, as the deletion.
+  - A conflict shows as `U` from `git status`, because `diff <rev>` reports it as `M`.
+  - Patches add `-c core.quotepath=off`. Without it, Unicode paths in headers are octal-escaped.
+    Headers are display text only (the plan's lossy-decoding rule).
+  - A symlink as the last path component is allowed, since Git shows its target as text. A symlinked
+    folder earlier in the path must stay inside the repo.
+  - `Layout.lastAgentPane` (per-run, not saved) is how `showAgent` finds "the most recent agent or
+    empty pane" while Changes has focus. After a restart it falls back to the first such pane.
+  - `refreshWorkspace` refreshes every view of a workspace, so the Git panel and a Changes pane can't
+    disagree after one's Refresh. 8c's "refresh after each Git action" should use it too.
+  - `workspace-changed` is coalesced in the frontend (250 ms, per watcher), not the backend. One
+    Changes pane per workspace makes that per workspace.
+- **Alternatives:** A separate `scope_info` command, which adds a round trip for no benefit. Passing
+  an "untracked" flag from the frontend, which would make the check depend on what the frontend says.
+  Coalescing in the backend, which would delay Phase 7's fan-out for every client's sake.
+- **Reason:** Each comes from a test in throwaway repos or from running the pane; see
+  `docs/phase8a-report.md`. No new dependencies.
+- **Superseded:** D50 removed the branch scope, and with it this decision's scope and main-branch rules.
+
+## Phase 8b (2026-11-01)
+
+### D48. Highlighted diffs: the CodeMirror dependency and how the plan's rules landed
+- **Decision:** Add CodeMirror 6 as the plan decided: `@codemirror/merge`, `state`, `view` and
+  `language`, `@lezer/highlight`, language packs for JavaScript/TypeScript, Rust, Python, HTML, CSS,
+  JSON, Markdown, Go, C/C++, YAML and XML, and `@codemirror/legacy-modes` for C# and TOML, which have
+  no first-party pack. `.config` and `.csproj` files use XML. `.svelte`, `.aspx`, `.ascx`, `.master`,
+  `.cshtml` and `.razor` use HTML, which colours their markup but leaves embedded C# plain, because no
+  pack exists. Not the `codemirror` meta-package, whose `basicSetup` brings editing features
+  a read-only view doesn't use. Beyond what `docs/phase8-plan.md` states:
+  - **CodeMirror draws; Git decides what changed.** This reverses the plan's "highlighting from
+    CodeMirror's own diff". `file_sides` also returns the hunks from `git diff -U0`, and `hunks.ts`
+    gives them to the merge view through `diffConfig.override`. Marking the changed words inside a
+    small hunk (up to 2 KB a side) still uses the library's `diff`, and stops after 100 ms, after which
+    the remaining hunks mark whole lines. Marking whole lines is the same result Git reports, so the
+    view and the counts in the list agree.
+    The library's diff was too slow to keep. It runs on the UI thread, so it would stall every
+    terminal, and the plan's 1 MiB limit doesn't bound it, because the cost grows with the square of
+    what changed. Measuring `Chunk.build` in Node, against the same call with Git's hunks:
+
+    | Change | Library's diff | Git's hunks |
+    |---|---|---|
+    | 1 line edited, 915 KB file | 9 ms | not measured |
+    | 100 lines edited, 915 KB file | 270–450 ms | not measured |
+    | 1,000 lines edited, 3,000-line file | 18 s | 13–83 ms |
+    | 2,143 lines edited, 915 KB file | 76 s | 29–112 ms |
+    | 7,500 lines edited, 915 KB file | Over 7 s, and every line marked | 55 ms to 1.1 s |
+    | 24 KB replaced by different text, in one place | 13.6 s | 3 ms |
+    | 1 MiB of identical lines, 100 small edits | 14.6 s | 100 ms |
+
+    Each range for Git's hunks is whole-line marking to word marking with no time limit. Its options
+    can't bound it: `scanLimit: 20000` took 211 s on a case that takes 18 s without it, `timeout` took
+    73 s with a 2 s limit, and with `timeout` the identical-lines case ran past 60 s. Its default
+    `scanLimit: 500` marks scattered edits in a big file as one replaced block.
+    In the browser, drawing the result stayed quick: the longest UI task was 283 ms across 75, 2,143
+    and 19,000 hunks, identical lines and a full rewrite, in Unified and Split (figures in
+    `docs/phase8b-report.md`).
+  - **Three cases hunks couldn't serve fall back to Git output.** More than 20,000 hunks
+    (`HUNK_LIMIT`); a lone CR, which CodeMirror counts as a line break and Git doesn't; and a file Git
+    won't show as text, such as one marked `-diff`, which has no hunks. A hunk outside the text, if
+    the file changes mid-read, also falls back, until the next refresh.
+  - **The hunk call turns off what would shift its lines:** `--no-textconv` and
+    `--inter-hunk-context=0`, and `-U0` overrides `diff.context`. It takes both paths only for a rename
+    Git itself reports, since a stale old name would add a deletion's hunks to this file.
+  - **`file_sides` uses `diff --raw -z` first**, in place of the plan's `name-status` and a tree
+    lookup. One record gives the modes (symlink, submodule), the old name of a rename, and whether Git
+    reports a change at all. The plan's "reads the file on disk" would otherwise let any path through,
+    so as in D47 the frontend can't use it to read ignored files or anything under `.git`. A path
+    `git rm --cached` left on disk has no current side, matching the patch.
+  - **Text that wouldn't show as changed falls back.** A change to only the name, the mode or the line
+    endings would look empty, because CodeMirror splits on any line ending. The comparison normalizes
+    line endings first, so Git output explains these. When other text changed too, lines whose only
+    change is their ending are still marked, as Git counts them.
+  - **Split needs 900 px, not 600.** With the file list beside it, a 600 px pane leaves each side about
+    175 px of code. A saved Split shows as that pane's default in a smaller pane and returns when
+    there's room.
+  - **The saved view is one value** (`localStorage` `diff-mode`), shared by all panes on `UiStore`. No
+    entry until the user chooses, so the default keeps following width.
+  - **A rebuild keeps the top line, not the pixel offset,** because the new view only estimates the
+    height of lines it hasn't drawn; that was about 5 lines off. Identical text keeps the same view.
+  - **Syntax colours are CSS variables set from `terminalTheme`,** so a theme change restyles an open
+    view without a rebuild. The collapsed-lines marks are removed: their `⦚` draws as an empty box in
+    fonts without it.
+  - **A language that fails to load shows plain text,** with no notice. The diff still reads correctly.
+- **Bundle, from `npm run build` (`vite` 8.3.5):**
+
+  | Chunk | Minified | Gzipped | Loaded |
+  |---|---|---|---|
+  | Main app (611.6 KB and 168.6 KB before this change) | 616.3 KB | 170.4 KB | At startup |
+  | `DiffView`: CodeMirror core and the diff view | 301.8 KB | 98.7 KB | When a pane first needs it |
+  | Language chunks, 15 in all, shared code included | 533.2 KB | 203.6 KB | Per file type |
+  | All of the above | 1,451.3 KB | 472.6 KB | |
+
+- **Alternatives:** Monaco, ruled out by the plan on size and mobile support. Git output alone, which
+  loses syntax colours, Split and expanding context. The library's diff behind a 16 KB limit on
+  `diff -U0`, built first: it still froze for 1.5 s, sent large agent edits to Git output, and missed
+  identical lines. A Web Worker, which adds a bundle and solves less. Drawing the changes ourselves,
+  which `override` makes unnecessary.
+- **Reason:** Git has already worked out the changes, in milliseconds. Asking it avoids the cost and
+  the disagreement, and keeps everything the library gives us for drawing them.
+- **Known limit:** Deleted blocks over 3,000 characters have no syntax colours (the library's default),
+  so a full rewrite shows its old side in plain text.
+
+## Phase 8c (2026-11-02)
+
+### D49. Local Git actions: how the plan's rules landed
+- **Decision:** `git/actions.rs` holds `stage`, `unstage`, `commit`, `switch_branch`, `create_branch` and
+  their runner, inside the one Git process boundary. Beyond what `docs/phase8-plan.md` states:
+  - **Unstage is `reset -q -- <paths>`,** not `restore --staged` with `rm --cached` for no commits.
+    `rm --cached` refuses a staged file that was edited since, and `restore --staged` fails on a name
+    that neither side has, which a stale list can send. `reset` handles all of them. It runs no hooks.
+  - **Stage leaves out a name in neither the index nor the folder.** After `git mv`, naming the old
+    path makes `git add` fail with nothing staged, and the frontend sends both names of a rename.
+  - **Every write takes the long-running path, not just the plan's list.** `switch -c` runs
+    `post-checkout`, and `add` can run a slow `clean` filter. Under the lifecycle lock, either would
+    block agent starts, with no timeout. So stage, unstage and new branch also refuse while another
+    action runs, which the plan didn't ask for. The pane queues its own clicks, so quick clicks work.
+  - **The busy guard is keyed by the canonical work tree, not the workspace.** A subfolder workspace or
+    an alias under another project shares a work tree, and with it the risk.
+  - **The runner waits for the child, not its pipes.** A process a hook leaves running holds them open,
+    and `Command::output` would hang with it. Output gets 1 s more after exit. It keeps the last 16 KiB
+    of each stream, because a hook's reason is usually at the end.
+  - **`ProcessTree::release` after a normal exit.** Otherwise the job's kill-on-close or the Unix drop
+    would kill what a hook deliberately left running, such as a daemon, which a terminal wouldn't.
+  - **Hooks get the user's `LC_ALL`.** They're the user's programs, and nothing parses this output, so
+    Git's own messages can also be translated here.
+  - **The running-agent check is a result, not an error:** `GuardedAction::AgentsRunning { agents }`.
+    Commands return errors as plain text, so a "specific error" would mean matching on words. The check
+    covers the whole work tree, since a switch changes files in all of it. 8e's `pull` should reuse this.
+  - **`workspace_branches` is an added read,** so the backend can compare paths with `same_path` and
+    name the workspace holding a branch. `workspace_changes` gains `stagedFiles` and `conflicts`, taken
+    from all of `git status`, because `files` can be cut off.
+  - **Commit stays enabled with nothing staged,** beside a "Nothing staged" hint. A list that's stale
+    after a `git add` in a terminal mustn't block a commit, and Git's reason is readable.
+  - **A conflicted file's checkbox is disabled,** because staging marks it resolved whatever it contains.
+  - **A refresh started before a queued action finishes is discarded,** or it would undo a box just
+    clicked. The refresh after the queue drains shows the result.
+- **Alternatives:** The plan's two unstage commands, which the probes above ruled out. Keying the guard by
+  workspace ID, which lets two workspaces in one work tree run together. Cancel in 8c: the plan puts it
+  in 8e, so a hung hook holds its work tree for up to 10 minutes until then.
+- **Reason:** Each comes from a probe in a throwaway repo or from running the release app; see
+  `docs/phase8c-report.md`. No new dependencies.
+- **Known limit:** on Windows, a child's own children started before `AssignProcessToJobObject` stay
+  outside the job. The assignment comes straight after the spawn, and the tree-kill test passes on Windows,
+  but `std::process` can't start a child suspended to rule the race out.
+
+### D50. Remove the branch scope: Changes only compares against `HEAD`
+- **Decision:** Changes shows uncommitted work and nothing else. The `Scope` type, the `scope` argument of
+  `workspace_changes`, `file_patch` and `file_sides`, `mainBranch`, `branchUnavailable` and the switch in the
+  pane are all gone. With no commits yet, the base is still the empty tree. This narrows D46 and Spec §8.
+- **Alternatives:** Comparing against `origin/HEAD` with today's rule as a fallback, as 8a's report
+  suggested. It would fix the case where the main worktree is on a feature branch, but it keeps a feature
+  that isn't wanted.
+- **Reason:** The user's decision: only the current changes matter, not what's already committed. It also
+  removes the problem of what a branch should compare against, which 8c's checkout made more likely.
+
+### D51. Signals during a session's startup wait for its registration
+- **Decision:** `Inner::starting` holds attention signals for a session between its spawn and its entry
+  being registered, and `create` replays them afterwards. Before this, `Inner::raise` dropped them.
+- **Alternatives:** Holding the `sessions` lock across the spawn, which would stall every session listing
+  for as long as a spawn takes. Blocking the PTY reader until registration, which covers bells but not hook
+  events, and needs a way out when a spawn fails.
+- **Reason:** A process can ring a bell the moment it spawns. `tests/attention.rs` failed in 12 of 20 runs
+  on Linux before this and in 0 of 20 after it, on the same code otherwise.
+
+## Phase 8d (2026-11-02)
+
+### D52. Send references through the mounted terminal after replay
+- **Decision:** Send uses plain relative paths and current line ranges, with a trailing space and no
+  submission. Deleted-only hunks use sanitized fenced text, capped at 16 KiB. Live targets are running
+  (not stopping) sessions of agents in the selected workspace. Multiple targets use the existing menu.
+  The whole-file action is available in both views, including for files with no text preview.
+- **Delivery:** Register a `{ ready, paste }` handle per mounted session. Wait for attachment and replay
+  parsing, recheck the session identity and running state, then use xterm's `paste`. Refuse multiline
+  input without bracketed paste, strip C0 except LF/TAB plus DEL/C1, and report failed input delivery.
+  Pending requests fail when their terminal closes or attachment fails, rather than moving to a new
+  session. Send refuses when all four panes show Changes, preserving every Changes pane.
+- **Backend addition:** `workspace_changes` gains `repoRoot`, the absolute work-tree root. The plan's
+  "frontend-only" action couldn't resolve repo-relative paths from a subfolder workspace with the old
+  response. Path conversion uses the session's actual startup `cwd`, not a possibly edited workspace.
+- **Alternatives:** Writing straight to the PTY would bypass xterm's bracketed paste mode. Treating the
+  workspace path as the repo root sends incorrect paths from subfolders. Provider mentions remain out
+  of scope; nothing depends on CLI-specific syntax.
+- **Limit:** A custom shell can change directory after launch. The app doesn't track that; references
+  remain relative to the recorded session folder. Remote Take control checks belong to Phase 7.
+
+
+## Phase 8e (2026-11-02)
+
+### D53. Network Git shares the cancellable local-action lifecycle
+- **Decision:** Add fetch, fast-forward-only pull, and push. Pull uses the existing running-agent
+  confirmation and requires an upstream. Push refuses detached HEAD; without an upstream it picks
+  `origin`, otherwise the sole remote, and runs `push -u <remote> HEAD`. Ambiguity is a readable refusal.
+- **Configuration:** Pull explicitly disables rebase and both merge/rebase auto-stash settings, so
+  user configuration cannot silently change the UI's fast-forward-only contract. `core.sshCommand`
+  and credential helpers stay intact; `GIT_TERMINAL_PROMPT=0` remains. Network failures retain Git's
+  reason and suggest one terminal run if authentication or SSH confirmation is needed.
+- **Cancellation:** The busy map now holds operation metadata and a cancellation flag. Every local
+  and network write uses it. The runner checks cancellation every 20 ms and kills/reaps its process
+  tree before releasing the guard. Cancel takes a unique operation ID, not a workspace ID: a delayed
+  click must never cancel the next operation. Cancellation is not rollback.
+- **Lifecycle:** `git-operations-changed` invalidates a runtime frontend snapshot; no polling. A global
+  list keeps cancellation available after closing a pane. Completion emits `workspace-changed` even
+  after an error. Quit reads the backend list and names running Git actions alongside sessions;
+  shutdown refuses new Git writes, cancels active ones and waits for cleanup before exiting.
+- **Verification and limits:** See `docs/phase8e-report.md`. The existing Windows spawn-to-job assignment
+  race from D49 remains. Actual Credential Manager windows and passphrase/unknown-host dialogs require
+  a manual Windows desktop check; simulated helper and SSH waits are automated.
+
+## Review view (2026-11-02)
+
+### D54. Reviews get their own view, with a rail and an optional docked agent
+- **Decision:** Remove the bottom Git panel and Changes panes in the grid. A review covers the pane area
+  and shows a rail of the project's workspaces (by agent or branch), the Changes pane, and optionally one
+  of the workspace's agents beside it. It opens from an agent's **Review** button, a workspace's menu or
+  Ctrl+Shift+G. This supersedes the plan's "Changes opens in a pane" and D52's refusal when all panes
+  show Changes.
+- **Details:**
+  - The grid stays mounted but hidden, so leaving a review doesn't re-attach every terminal. A docked
+    agent's terminal unmounts from the grid and mounts in the review, keeping one view per session.
+  - Only the docked agent counts as looked at, so hidden agents can still raise attention.
+  - Send docks its target, replacing any other docked agent.
+  - The rail is one row per workspace, since Git state belongs to the workspace. The branch view lists
+    only checked-out branches, because Changes shows uncommitted work (D50).
+  - `ChangesPane` pins its workspace ID when created. Rail switches re-create it, and a queued commit
+    reading the live prop could otherwise run in the newly selected repo. Commit drafts are kept per
+    workspace for the same reason.
+  - The rail covers the reviewed project only, to bound the Git status calls. Clicking a workspace in
+    the sidebar moves the review to it, including across projects.
+- **Alternatives:** An OS window, which needs state synced across webviews, Send across windows and a
+  fallback for remote browsers; declined by the user. Keeping Changes panes too, which leaves two ways
+  to review and the layout rules that came with them.
+- **Reason:** The panel was too cramped and a pane in a split too narrow for diffs. The user still wants
+  an agent beside the changes on request.
+
+### D55. Thin tab strip, workspaces only, and no branch UI
+- **Decision:** A thin strip at the far left switches between Agents and Git. The Git tab replaces the
+  project tree with a project dropdown and a list of that project's workspaces, and the pane area with
+  the review. The rail, its Agent/Branch switch and the branch dropdown are gone. Fetch, Pull and Push
+  sit on the selected workspace's row. **Review** on an agent and **Review changes** on a workspace open
+  the tab on that workspace. The strip and Ctrl+Shift+G return to where the tab was left. This
+  supersedes the rail and sidebar-click details in D54.
+- **Details:**
+  - A row's dot shows whether any of its agents is running, and its tooltip names them.
+  - Network buttons still run through the Changes pane's queue, so they can't overlap staging or a
+    commit. Their prompts and errors show above the changes.
+  - Switching and creating branches is removed from the frontend only. `switch_branch`, `create_branch`
+    and `workspace_branches` stay in the backend unused, with their tests, in case this returns.
+- **Alternatives:** A Branches list, where a stray click could check out a branch under a running
+  agent, and which fits a workspace-centred app poorly. Workspaces from every project, which costs a
+  Git status per workspace on each refresh.
+- **Reason:** The user's decision: review is per workspace and scoped by project.
+

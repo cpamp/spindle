@@ -25,6 +25,7 @@ const CLAUDE_STOP: &str = r#"{"session_id":"s","hook_event_name":"Stop","stop_ho
 #[derive(Default)]
 struct Recorder {
     notifications: Mutex<Vec<Notification>>,
+    workspaces_changed: Mutex<Vec<String>>,
 }
 
 struct Events(Arc<Recorder>);
@@ -32,6 +33,9 @@ impl SessionEvents for Events {
     fn sessions_changed(&self, _: Vec<SessionInfo>) {}
     fn notify(&self, notification: Notification) {
         self.0.notifications.lock().unwrap().push(notification);
+    }
+    fn workspace_changed(&self, workspace_id: String) {
+        self.0.workspaces_changed.lock().unwrap().push(workspace_id);
     }
 }
 
@@ -198,6 +202,30 @@ impl Drop for Env {
         self.manager.shutdown();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+#[test]
+fn a_finished_turn_reports_the_workspace_even_for_the_focused_agent() {
+    let env = Env::new();
+    let agent = env.shell_agent("Shell agent");
+    let id = env.start(&agent);
+    env.manager.set_focus(true, Some(agent.id.clone()));
+    let changed = || env.recorder.workspaces_changed.lock().unwrap().clone();
+
+    env.hook(id, "claude", CLAUDE_PERMISSION);
+    env.settle();
+    assert_eq!(changed(), Vec::<String>::new());
+
+    env.hook(id, "claude", CLAUDE_STOP);
+    env.hook(id, "codex", CODEX_TURN);
+    env.settle();
+    assert_eq!(
+        changed(),
+        [env.workspace_id.clone(), env.workspace_id.clone()]
+    );
+    // The focus filter still applies to attention.
+    assert_eq!(env.session(id).attention, None);
+    assert!(env.notifications().is_empty());
 }
 
 #[test]
@@ -376,6 +404,25 @@ fn bell_is_a_weak_signal_that_a_hook_event_upgrades() {
     let quiet_id = env.start(&quiet_bell);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(env.session(quiet_id).attention, None);
+}
+
+#[test]
+fn a_bell_rung_as_soon_as_a_session_starts_is_not_lost() {
+    let env = Env::new();
+    // Each script rings at once, so its output can arrive before the session is registered.
+    let ids: Vec<_> = (0..12)
+        .map(|i| {
+            let agent = env.script_agent(
+                &format!("Early bell {i}"),
+                "[Console]::Write([char]7); Start-Sleep 60",
+                "printf '\\a'; sleep 60",
+            );
+            env.start(&agent)
+        })
+        .collect();
+    for id in ids {
+        env.wait_attention(id, AttentionReason::Bell);
+    }
 }
 
 #[test]

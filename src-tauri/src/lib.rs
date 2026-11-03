@@ -33,6 +33,18 @@ impl SessionEvents for TauriEvents {
         }
     }
 
+    fn workspace_changed(&self, workspace_id: String) {
+        if let Err(e) = self.0.emit("workspace-changed", workspace_id) {
+            tracing::warn!(error = %e, "emitting workspace-changed failed");
+        }
+    }
+
+    fn git_operations_changed(&self) {
+        if let Err(e) = self.0.emit("git-operations-changed", ()) {
+            tracing::warn!(error = %e, "emitting git-operations-changed failed");
+        }
+    }
+
     fn notify(&self, notification: Notification) {
         let app = self.0.clone();
         let agent_id = notification.agent_id.clone();
@@ -125,6 +137,20 @@ pub fn run() {
             commands::agents::get_platform_info,
             commands::git::project_git,
             commands::git::workspace_git,
+            commands::git::workspace_changes,
+            commands::git::file_patch,
+            commands::git::file_sides,
+            commands::git::workspace_branches,
+            commands::git::stage_paths,
+            commands::git::unstage_paths,
+            commands::git::commit,
+            commands::git::switch_branch,
+            commands::git::create_branch,
+            commands::git::fetch,
+            commands::git::pull,
+            commands::git::push,
+            commands::git::git_operations,
+            commands::git::cancel_git_operation,
             commands::git::create_worktree,
             commands::git::import_worktree,
             commands::git::preview_worktree_removal,

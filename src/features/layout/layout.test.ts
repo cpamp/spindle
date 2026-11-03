@@ -106,6 +106,8 @@ describe("pane layout", () => {
     expect(odd.focused).toBe(0);
     expect(odd.lastSplit).toEqual({ arrangement: "columns", count: 2 });
     expect(parseLayout(JSON.stringify({ panes: [1, 2, 3, 4, 5, 6] }), null).panes).toHaveLength(4);
+    // A Changes pane saved before reviews moved out of the grid comes back empty.
+    expect(agents(parseLayout(JSON.stringify({ panes: ["a", { changes: "w" }] }), null))).toEqual(["a", null]);
   });
 
   it("marks the active preset", () => {

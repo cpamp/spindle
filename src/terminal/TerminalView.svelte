@@ -21,6 +21,7 @@
   import { settingsStore } from "../state/settings.svelte";
   import { OutputStream } from "./stream";
   import { terminalTheme } from "./theme";
+  import { referenceTerminals, safePasteText } from "./references";
 
   /** `active`: this is the focused pane, so it takes keyboard focus. */
   let { sessionId, active = true }: { sessionId: number; active?: boolean } = $props();
@@ -91,12 +92,17 @@
     const channel = new Channel<ArrayBuffer>((message) => stream.handle(decodeFrame(message)));
     let subscriber: number | null = null;
     let disposed = false;
+    // xterm emits onData synchronously from paste(). Keep its IPC promise so Send can report failure.
+    let referenceWrite: Promise<void> | undefined;
 
     // Replies xterm.js generates while parsing replayed output (e.g. to cursor queries) are
     // stale; only forward input once replay has been parsed.
     const inputs = [
       term.onData((data) => {
-        if (!stream.replaying) writeInput(id, data).then(ioOk, ioFailed("Input wasn't delivered"));
+        if (!stream.replaying) {
+          referenceWrite = writeInput(id, data);
+          void referenceWrite.then(ioOk, ioFailed("Input wasn't delivered"));
+        }
       }),
       term.onBinary((data) => {
         if (!stream.replaying) {
@@ -105,6 +111,19 @@
       }),
       term.onResize(({ cols, rows }) => resizeSession(id, cols, rows).then(ioOk, ioFailed("Couldn't resize the terminal"))),
     ];
+
+    const unregister = referenceTerminals.register(id, {
+      ready: () => stream.whenReady(),
+      paste: async (text) => {
+        if (disposed || stream.replaying) throw new Error("The terminal is replaying. Try sending again.");
+        const clean = safePasteText(text, term.modes.bracketedPasteMode && !term.options.ignoreBracketedPasteMode);
+        referenceWrite = undefined;
+        term.paste(clean);
+        if (!referenceWrite) throw new Error("The terminal couldn't accept the reference.");
+        await referenceWrite;
+        if (!disposed && active) term.focus();
+      },
+    });
 
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown" || !event.ctrlKey || event.altKey) return true;
@@ -145,6 +164,7 @@
         stream.attached(info.replayEnd, (offset) => ackOutput(id, info.subscriber, offset));
       } catch (error) {
         attachError = errorMessage(error);
+        stream.dispose(`Couldn't attach to this session: ${attachError}`);
       }
     })();
 
@@ -153,6 +173,7 @@
     return () => {
       disposed = true;
       ready = false;
+      unregister();
       stream.dispose();
       observer.disconnect();
       cancelAnimationFrame(frame);

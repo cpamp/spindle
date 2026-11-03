@@ -38,10 +38,11 @@ src/
   terminal/           TerminalView.svelte (one xterm.js instance) + attach logic
   features/projects/  sidebar tree, project/feature/rename/delete dialogs, tree building
   features/workspaces/ workspace dialog (folder, create worktree, import worktree)
-  features/git/       workspace Git panel, changed-file list, removal and prune dialogs
+  features/git/       Git tab (sidebar, review view), Changes pane, patch parser and view rules (pure, tested),
+                      highlighted diff (CodeMirror, its own chunk), removal and prune dialogs
   features/agents/    agent panel (Resume / New session / Stop), agent dialog, start options
   features/settings/  settings dialog (provider paths, worktrees, theme, terminal font, attention)
-  features/layout/    split-view model (pure, tested), pane grid, layout toolbar
+  features/layout/    split-view model of agent panes (pure, tested), pane grid, toolbar
   features/shortcuts/ shortcut matcher (pure, tested) and the shortcut list dialog
   features/sessions/  argument parsing and status formatting
   components/         generic UI (form dialog, context menu, quit dialog)
@@ -184,8 +185,8 @@ are removed. Optional branch-deletion failure becomes a warning; it does not pre
 still exists. Filesystem and SQLite changes cannot form one atomic transaction, and external
 programs can still edit files; failures are surfaced rather than rolling back by deleting data.
 
-The frontend's selected workspace (or selected agent's workspace) drives the Git panel. It refreshes
-on selection, focus and demand, never on a polling timer. Externally missing worktree registrations
+The Git sidebar shows every workspace in the chosen project. It refreshes
+on opening, focus and demand, never on a polling timer. Externally missing worktree registrations
 are offered for explicit prune; the backend rechecks the reviewed paths, skips locked entries and
 checks live sessions before pruning. Saved workspaces/agents remain visible as missing afterward.
 
@@ -233,7 +234,7 @@ PTY output → BEL detector, unfocused byte count; 1 s ticker → quiet ──�
 ui.layout = { arrangement: columns|rows|grid, panes: [{id, agentId|null}…1–4], focused, lastSplit }
    │  persisted to localStorage "pane-layout" on every change (decisions D41)
    ├─ PaneGrid: one AgentPanel per pane, keyed by pane.id → TerminalView(sessionId, active)
-   ├─ ui.selectedAgentId = panes[focused].agentId → set_attention_focus, Git panel, sidebar highlight
+   ├─ ui.selectedAgentId = panes[focused].agentId → set_attention_focus, sidebar highlight (the Git tab uses its docked agent instead)
    └─ window keydown (capture) → matchShortcut → select / cycle / arrange / open dialog (D42)
 ```
 
@@ -242,10 +243,122 @@ ui.layout = { arrangement: columns|rows|grid, panes: [{id, agentId|null}…1–4
   keyboard focus. An agent is shown in at most one pane, so one view owns a PTY's size. Hidden agents
   still cost the UI nothing.
 - **Selection.** `ui.select(agent)` focuses the pane that already shows the agent, or replaces the
-  focused pane's agent. Clicking or tabbing into a pane focuses it. A clicked workspace drives the
-  Git panel until an agent or pane is focused again.
+  focused pane's agent. Clicking or tabbing into a pane focuses it. A clicked workspace stays selected
+  until an agent or pane is focused again.
 - **Errors.** Command failures → `ui.error` → one error bar. Terminal I/O failures show in the pane's
   terminal. Unhandled promise rejections are caught by a window handler. Startup failures in Rust
   show a native message box (D44).
 - **Theme.** `settings.appearance.theme` → `data-theme` on `<html>` (CSS variables) and
   `terminal.options.theme` (xterm palette), both applied live.
+
+
+## Reviewing changes (Phase 8a)
+
+```
+AgentPanel "Review" / workspace menu → ui.openReview(workspace); strip / Ctrl+Shift+G → ui.openGit() → ReviewView → ChangesPane
+   ├─ workspace_changes(id) → Git::at_toplevel().changes()
+   │     status + HEAD + diff --name-status + diff --numstat → sorted file list (max 2,000)
+   ├─ file_patch(id, path, originalPath) → check_path, diff; if empty and untracked, --no-index
+   │     capped(): stops reading and kills Git at 1 MiB, draining stderr meanwhile
+   └─ PatchView: parsePatch (pure) → one text node per line, never HTML
+
+provider hook → Inner::raise → (TurnComplete) SessionEvents::workspace_changed, before the focus filter
+   → "workspace-changed" → watchWorkspace → coalesced refresh of that workspace's views
+```
+
+- **Base.** Changes compare `HEAD`, or the empty tree with no commits, to the working tree (D50).
+  Untracked files come from `git status`.
+- **Git tab (D54, D55).** `ui.review` is set while it shows, and replaces the project tree and pane
+  area. The grid stays mounted but hidden, so its terminals don't replay on the way back. A docked
+  agent's terminal moves from the grid to the tab, because a session has one view. Only the docked
+  agent counts as looked at for attention. Showing an agent by shortcut or notification returns to the
+  Agents tab. The Changes pane owns the action queue; `gitStore.reviewControls` lets the sidebar's
+  network buttons run through it.
+- **Width.** Wrapping and the list's position follow the Changes pane's width (600 px), through a CSS
+  container query, not the window's. A docked agent narrows it.
+- **Locks.** Reads hold the lifecycle lock, like `workspace_git` (D31).
+
+## Highlighted diffs (Phase 8b)
+
+```
+ChangesPane: resolveMode(saved choice, pane width) → git | unified | split
+   git ───────────────→ file_patch → PatchView
+   unified | split ───→ import("./DiffView.svelte") + file_sides(id, path, originalPath)
+      ├─ available ───→ DiffView: both sides in CodeMirror, read-only, with Git's hunks as its changes
+      └─ unavailable, or anything fails ─→ file_patch → PatchView, plus one line saying why
+
+file_sides: diff --raw (is it changed? modes, a rename's old name; else ls-files for untracked)
+   → check-attr filter → cat-file --filters <base>:<path> → the file on disk, without following links
+   → diff -U0: the hunks. hunks.ts passes them to the merge view through diffConfig.override
+```
+
+- **Chunks.** `DiffView.svelte` is the only way into CodeMirror, and only ChangesPane's dynamic
+  `import()` reaches it. Each language is a further chunk (`languages.ts`). Nothing downloads until
+  a pane shows the highlighted view.
+- **Changes come from Git.** CodeMirror's own diff is too slow for the UI thread on big changes (D48).
+  It only marks the changed words inside small hunks, for at most 100 ms per view.
+- **Colours.** `diffTheme.ts` is all CSS variables. Chrome and diff colours come from `app.css`.
+  Syntax colours come from `terminal/theme.ts`, set as `--syntax-*` on the view. Changing theme
+  restyles an open view without rebuilding it.
+- **Refresh.** The same text keeps the same view. Different text rebuilds it at the same line.
+
+## Local Git actions (Phase 8c)
+
+```
+ChangesPane: checkbox, commit box, network buttons → act(): one at a time, in click order → refreshWorkspace
+   ↓
+SessionManager::git_action
+   ├─ with the lifecycle lock: at_toplevel, then mark the work tree busy (or refuse)
+   └─ without it: git/actions.rs → run_action → hooks may run here
+         spawn in a ProcessTree; poll for exit; kill the tree at 10 minutes
+         keep the last 16 KiB of each stream; give up on output 1 s after exit
+```
+
+- **Busy guard.** `Inner::git_busy` holds canonical work trees. It's set with the lifecycle lock held and
+  removal checks it under that lock, so neither can slip past the other. Reads and agent starts ignore it.
+- **Running agents.** `switch_branch` answers `AgentsRunning` until `confirmRunning` is set, and asks
+  again on each request. `commit` and `create_branch` don't change working files, so they skip this.
+- **Early signals.** A bell or hook event from a session still being registered waits in
+  `Inner::starting` and is replayed afterwards (D51).
+- **Saved branch.** Written after a successful switch or new branch, with the lifecycle lock held.
+- **Refresh.** A refresh that started before a queued action finished is discarded, so it can't undo a
+  checkbox. The one after the queue drains shows what Git did, including after a failure.
+
+## Send to agent (Phase 8d)
+
+`PatchView` extracts the current range from each Git hunk header. `DiffView` reports only working-tree
+selections; `ChangesPane` also offers the whole file. `SendToAgent` lists running sessions belonging to
+agents in that workspace, uses the existing context menu for multiple targets, and captures the file,
+range and session when clicked. It opens/focuses the agent with `ui.select`, waits for Svelte to mount
+its terminal, then uses `terminal/references.ts` to deliver to that exact session.
+
+- `workspace_changes.repoRoot` supplies the absolute work-tree root, even for a subfolder workspace.
+  `features/git/references.ts` converts Git paths relative to `SessionInfo.cwd`, including Windows drive,
+  UNC and verbatim paths. Paths containing control characters are refused, never silently changed.
+- Single-line references end with a space and no newline. Zero-current-line hunks send a fenced copy,
+  sanitized and capped at 16 KiB. The terminal strips C0 (except LF/TAB), DEL and C1 again before paste.
+- `TerminalView` registers `{ ready, paste }` per session. `OutputStream.whenReady()` waits for attach
+  and parsed replay, including queued reset frames. Disposal or failed attachment rejects waiters.
+  Before pasting, the registry rechecks that the view and running session are still the same.
+- The paste handle checks bracketed-paste mode at delivery time and refuses multiline input when it
+  is off. It calls xterm's `paste` and awaits the resulting input IPC promise. No Enter is appended.
+- All-four-Changes layouts refuse Send until room is made for a terminal. Errors use the app's error
+  bar, so they remain visible if the originating view is closed while replay is pending.
+
+
+## Network Git and cancellation (Phase 8e)
+
+`Inner::git_busy` maps canonical work-tree paths to `RunningGit` (operation ID, workspace name and ID,
+action label, path, cancellation flag). `GitBusy` releases it on every exit and emits both
+`git-operations-changed` and `workspace-changed`. The flag follows the `Git` handle into the shared
+runner. Cancellation and the 10-minute timeout both terminate the whole process tree and reap Git.
+
+`fetch`, `pull`, and `push` use the same blocking-pool command boundary and busy guard as local writes.
+Pull rechecks running agents under the lifecycle lock, then releases it before network work. Agent
+starts and reads continue. Worktree removal still refuses while any action holds its guard.
+
+`state/git.svelte.ts` subscribes before taking its initial snapshot and rejects late snapshots. The
+Changes pane and the global action list share it. Cancel uses operation IDs to avoid affecting a
+replacement operation. On close, the app reads the list again and the quit dialog lists both sessions
+and Git actions. Backend shutdown cancels Git first and waits for the guards to be released, including
+when the page itself is unavailable.

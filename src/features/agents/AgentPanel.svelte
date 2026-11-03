@@ -38,6 +38,10 @@
       {/if}
       <button class={options.canResume ? "" : "primary"} disabled={!options.canStart} onclick={() => start(agent.id, "new")}>New session</button>
     {/if}
+    {#if !ui.review && workspace}
+      {@const reviewed = workspace}
+      <button title="Review this workspace's changes" onclick={() => ui.openReview(reviewed)}>Review</button>
+    {/if}
     <button onclick={() => ui.open({ kind: "agent", workspaceId: agent.workspaceId, agent })}>Edit</button>
     {#if onClose}
       <button class="close" title="Close pane (the agent keeps running)" aria-label="Close pane" onclick={onClose}>×</button>

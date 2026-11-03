@@ -78,6 +78,7 @@
   function workspaceMenu({ workspace, running }: WorkspaceNode): MenuItem[] {
     return [
       { label: "New agent…", action: () => ui.open({ kind: "agent", workspaceId: workspace.id }) },
+      { label: "Review changes", action: () => ui.openReview(workspace) },
       "separator",
       { label: "Rename…", action: () => ui.open({ kind: "rename", target: { kind: "workspace", workspace } }) },
       {
@@ -154,7 +155,7 @@
 {#snippet workspaceRows(node: WorkspaceNode, depth: number)}
   {@const { workspace } = node}
   <li>
-    <div class="row" class:selected={ui.selectedWorkspaceId === workspace.id} style:--depth={depth} oncontextmenu={(e) => openMenu(e, workspaceMenu(node))} role="none">
+    <div class="row" class:selected={ui.focusedWorkspaceId === workspace.id} style:--depth={depth} oncontextmenu={(e) => openMenu(e, workspaceMenu(node))} role="none">
       <button class="node" onclick={() => { ui.selectWorkspace(workspace.id); ui.toggle(workspace.id); }} title={workspace.path} aria-expanded={!ui.collapsed.has(workspace.id)}>
         {@render toggle(workspace.id, node.agents.length > 0)}
         <span class="icon" aria-hidden="true">{workspace.kind === "main" ? "⌂" : "▫"}</span>
