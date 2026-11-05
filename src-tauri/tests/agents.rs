@@ -655,9 +655,11 @@ fn hierarchy_rules() {
             ProjectUpdate {
                 name: "Renamed".into(),
                 root_path: moved_root.clone(),
+                default_branch: Some(" develop ".into()),
             },
         )
         .unwrap();
+    assert_eq!(renamed.default_branch.as_deref(), Some("develop"));
     let tree = manager.tree().unwrap();
     let root_now = tree.workspaces.iter().find(|w| w.id == root.id).unwrap();
     assert_eq!(root_now.path, renamed.root_path);
@@ -670,13 +672,15 @@ fn hierarchy_rules() {
     let back = |name: &str, path: &str| ProjectUpdate {
         name: name.into(),
         root_path: path.into(),
+        default_branch: Some("  ".into()),
     };
     assert!(
         message(manager.update_project(&project_id, back("Again", &root_dir))).contains("Stop")
     );
-    manager
+    let again = manager
         .update_project(&project_id, back("Again", &root_now.path))
         .unwrap();
+    assert_eq!(again.default_branch, None);
     manager.stop(session.id).unwrap();
     wait_exit(&manager, session.id);
     manager.shutdown();

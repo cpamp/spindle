@@ -24,6 +24,7 @@ pub struct NewProject {
 pub struct ProjectUpdate {
     pub name: String,
     pub root_path: String,
+    pub default_branch: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,6 +165,7 @@ impl SessionManager {
             id: uuid::Uuid::new_v4().to_string(),
             name,
             root_path,
+            default_branch: None,
         };
         let root = request.add_root_workspace.then(|| Workspace {
             id: uuid::Uuid::new_v4().to_string(),
@@ -206,6 +208,10 @@ impl SessionManager {
             }
         }
         project.name = name;
+        project.default_branch = update
+            .default_branch
+            .map(|branch| branch.trim().to_string())
+            .filter(|branch| !branch.is_empty());
         self.inner.store.update_project(&project)?;
         Ok(project)
     }

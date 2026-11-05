@@ -6,6 +6,8 @@ export interface Project {
   id: string;
   name: string;
   rootPath: string;
+  /** Preselected as the base of new worktrees; null means whichever branch is checked out. */
+  defaultBranch: string | null;
 }
 export interface Feature {
   id: string;
@@ -46,7 +48,7 @@ export interface WorkspaceUpdate {
 export const getTree = () => invoke<Tree>("get_tree");
 export const createProject = (request: { name: string; rootPath: string; addRootWorkspace: boolean }) =>
   invoke<Project>("create_project", { request });
-export const updateProject = (id: string, update: { name: string; rootPath: string }) =>
+export const updateProject = (id: string, update: { name: string; rootPath: string; defaultBranch: string | null }) =>
   invoke<Project>("update_project", { id, update });
 export const deleteProject = (id: string) => invoke<void>("delete_project", { id });
 export const createFeature = (request: { projectId: string; name: string }) =>

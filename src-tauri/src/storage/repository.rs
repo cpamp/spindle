@@ -10,7 +10,7 @@ use crate::domain::{
 
 type Result<T> = std::result::Result<T, StorageError>;
 
-const PROJECT_COLUMNS: &str = "id, name, root_path";
+const PROJECT_COLUMNS: &str = "id, name, root_path, default_branch";
 const FEATURE_COLUMNS: &str = "id, project_id, name";
 const WORKSPACE_COLUMNS: &str = "id, project_id, feature_id, name, path, kind, branch";
 const AGENT_COLUMNS: &str = "id, name, provider, workspace_id, executable, extra_args, \
@@ -26,6 +26,7 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
         id: row.get(0)?,
         name: row.get(1)?,
         root_path: row.get(2)?,
+        default_branch: row.get(3)?,
     })
 }
 
@@ -242,8 +243,15 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO projects (id, name, root_path, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![project.id, project.name, project.root_path, now_ms()],
+            "INSERT INTO projects (id, name, root_path, default_branch, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                project.id,
+                project.name,
+                project.root_path,
+                project.default_branch,
+                now_ms()
+            ],
         )?;
         if let Some(root) = root {
             insert_workspace_row(&tx, root)?;
@@ -257,8 +265,13 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let changed = tx.execute(
-            "UPDATE projects SET name = ?2, root_path = ?3 WHERE id = ?1",
-            params![project.id, project.name, project.root_path],
+            "UPDATE projects SET name = ?2, root_path = ?3, default_branch = ?4 WHERE id = ?1",
+            params![
+                project.id,
+                project.name,
+                project.root_path,
+                project.default_branch
+            ],
         )?;
         tx.execute(
             "UPDATE workspaces SET path = ?2 WHERE project_id = ?1 AND kind = 'main'",
@@ -437,6 +450,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             root_path: format!("C:/src/{id}"),
+            default_branch: None,
         }
     }
 
@@ -541,7 +555,9 @@ mod tests {
         let store = seeded();
         let mut p = project("p1", "Renamed");
         p.root_path = "D:/moved".into();
+        p.default_branch = Some("develop".into());
         assert!(store.update_project(&p).unwrap());
+        assert_eq!(store.project("p1").unwrap().unwrap(), p);
         assert_eq!(store.workspace("w-root").unwrap().unwrap().path, "D:/moved");
         assert_eq!(
             store.workspace("w-plain").unwrap().unwrap().path,

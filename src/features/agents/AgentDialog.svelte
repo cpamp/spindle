@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import ChoiceTiles from "../../components/ChoiceTiles.svelte";
   import FormDialog from "../../components/FormDialog.svelte";
   import { createAgent, updateAgent, type Agent, type ProviderId } from "../../services/agents";
   import { settingsStore } from "../../state/settings.svelte";
@@ -57,15 +58,13 @@
 
 <FormDialog title={initial ? "Edit agent" : "New agent"} submitLabel={initial ? "Save" : "Create agent"} onSubmit={submit}>
   <label>Name<input bind:value={name} required onfocus={(e) => { if (!initial) e.currentTarget.select(); }} /></label>
-  <div class="providers" role="radiogroup" aria-label="Provider">
-    {#each CHOICES as choice (choice.id)}
-      <label class="provider" class:selected={provider === choice.id} class:locked={!!initial} title={treeStore.providerName(choice.id)}>
-        <input type="radio" name="provider" value={choice.id} checked={provider === choice.id} disabled={!!initial} onchange={() => choose(choice.id)} />
-        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d={choice.icon} /></svg>
-        {choice.label}
-      </label>
-    {/each}
-  </div>
+  <ChoiceTiles
+    label="Provider"
+    name="provider"
+    choices={CHOICES.map((c) => ({ ...c, title: treeStore.providerName(c.id), disabled: !!initial }))}
+    value={provider}
+    onchange={choose}
+  />
   <button
     type="button"
     class="disclosure"
@@ -103,56 +102,6 @@
 </FormDialog>
 
 <style>
-  .providers {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
-  }
-  .provider {
-    position: relative;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    aspect-ratio: 1;
-    font-size: 12px;
-    color: var(--text);
-    cursor: pointer;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-  }
-  .provider:hover {
-    background: var(--hover);
-  }
-  .provider.selected {
-    background: var(--selected);
-    border-color: var(--accent);
-  }
-  .provider:focus-within {
-    outline: 1px solid var(--accent);
-  }
-  .provider.locked {
-    cursor: default;
-    background: none;
-    opacity: 0.5;
-  }
-  .provider.locked.selected {
-    background: var(--selected);
-    opacity: 1;
-  }
-  /* Still the real radio, for keyboard use and screen readers. */
-  .provider input {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    opacity: 0;
-  }
-  svg {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.5;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
   .disclosure {
     align-self: flex-start;
     display: flex;

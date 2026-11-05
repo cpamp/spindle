@@ -114,6 +114,8 @@ pub struct Project {
     pub id: String,
     pub name: String,
     pub root_path: String,
+    /// Preselected as the base of new worktrees; `None` means whichever branch is checked out.
+    pub default_branch: Option<String>,
 }
 
 /// Optional named grouping of workspaces inside a project.

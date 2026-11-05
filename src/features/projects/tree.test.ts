@@ -19,7 +19,7 @@ const hook: Attention = { reason: "permission", strength: "hook", message: "Bash
 const bell: Attention = { reason: "bell", strength: "fallback", message: null, sinceMs: 2 };
 
 const tree: Tree = {
-  projects: [{ id: "p1", name: "One", rootPath: "C:/p1" }, { id: "p2", name: "Two", rootPath: "C:/p2" }],
+  projects: [{ id: "p1", name: "One", rootPath: "C:/p1", defaultBranch: null }, { id: "p2", name: "Two", rootPath: "C:/p2", defaultBranch: null }],
   features: [{ id: "f1", projectId: "p1", name: "Feature" }],
   workspaces: [workspace("root", "p1", null), workspace("feat", "p1", "f1"), workspace("other", "p2", null)],
   agents: [agent("a1", "root"), agent("a2", "feat"), agent("a3", "feat"), agent("a4", "other")],

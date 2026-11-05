@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
+  import BranchInput from "../../components/BranchInput.svelte";
+  import ChoiceTiles, { type Choice } from "../../components/ChoiceTiles.svelte";
   import FolderInput from "../../components/FolderInput.svelte";
   import FormDialog from "../../components/FormDialog.svelte";
   import { createWorkspace, updateWorkspace, type Workspace } from "../../services/projects";
@@ -8,6 +10,9 @@
   import { settingsStore } from "../../state/settings.svelte";
   import { ui } from "../../state/ui.svelte";
   import { treeStore } from "../../state/tree.svelte";
+  import { baseBranch } from "./baseBranch";
+
+  type FolderKind = "main" | "plain" | "worktree" | "import";
 
   let { projectId, featureId, workspace }: { projectId: string; featureId: string | null; workspace?: Workspace } =
     $props();
@@ -16,7 +21,7 @@
   const project = $derived(treeStore.tree.projects.find((p) => p.id === projectId));
   const hasRoot = untrack(() => treeStore.tree.workspaces.some((w) => w.projectId === projectId && w.kind === "main"));
 
-  let kind = $state<"main" | "plain" | "worktree" | "import">(initial?.kind ?? (hasRoot ? "plain" : "main"));
+  let kind = $state<FolderKind>(initial?.kind ?? "worktree");
   let path = $state(initial?.path ?? "");
   let name = $state(initial?.name ?? "");
   let feature = $state(initial ? initial.featureId : untrack(() => featureId));
@@ -29,11 +34,22 @@
   let importPath = $state("");
   const available = $derived(repo?.worktrees.filter((w) => !w.main && !w.bare && !w.missing) ?? []);
   const stale = $derived(repo?.worktrees.filter((w) => w.missing && !w.main && !w.locked) ?? []);
+  const noGit = $derived(repo ? undefined : checking ? "Checking repository…" : "Not a Git repository");
+  const choices = $derived<Choice<FolderKind>[]>([
+    { id: "worktree", label: "New worktree", icon: "M6 3v12M6 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6zM18 9a3 3 0 1 0 0-6 3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9", title: noGit ?? "Create a Git worktree", disabled: !repo },
+    { id: "import", label: "Import worktree", icon: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3", title: noGit ?? "Import an existing Git worktree", disabled: !repo },
+    { id: "plain", label: "Existing folder", icon: "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z", title: "Use an existing folder" },
+    { id: "main", label: "Project root", icon: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10", title: hasRoot ? "Already added" : project?.rootPath, disabled: hasRoot },
+  ]);
   onMount(() => {
     projectGit(projectId).then((value) => {
       repo = value;
-      existingBranch = value?.currentBranch ?? "";
-    }).catch((e) => { gitError = errorMessage(e); }).finally(() => { checking = false; });
+      existingBranch = value ? baseBranch(value, project?.defaultBranch) : "";
+    }).catch((e) => { gitError = errorMessage(e); }).finally(() => {
+      checking = false;
+      // Worktrees are the default, but only a repository can offer them.
+      if (!repo && !initial && kind === "worktree") kind = hasRoot ? "plain" : "main";
+    });
   });
 
   async function submit() {
@@ -61,16 +77,7 @@
 
 <FormDialog title={initial ? "Edit workspace" : "New workspace"} submitLabel={initial ? "Save" : "Create workspace"} onSubmit={submit}>
   {#if !initial}
-    <fieldset>
-      <legend>Folder</legend>
-      <label class="check">
-        <input type="radio" bind:group={kind} value="main" disabled={hasRoot} />
-        Project root{hasRoot ? " (already added)" : ""}: {project?.rootPath}
-      </label>
-      <label class="check"><input type="radio" bind:group={kind} value="plain" /> Existing folder</label>
-      <label class="check"><input type="radio" bind:group={kind} value="worktree" disabled={!repo} /> Create Git worktree</label>
-      <label class="check"><input type="radio" bind:group={kind} value="import" disabled={!repo} /> Import existing Git worktree</label>
-    </fieldset>
+    <ChoiceTiles label="Folder" name="folder" {choices} value={kind} onchange={(id) => (kind = id)} />
     {#if checking}<p class="hint">Checking repository…</p>
     {:else if gitError}<p class="error">{gitError}</p>
     {:else if !repo}<p class="hint">Not a Git repository. Git features are disabled.</p>{/if}
@@ -79,10 +86,7 @@
     {/if}
   {/if}
   {#if kind === "worktree" && !initial}
-    <label>Existing branch<select bind:value={existingBranch} required>
-      <option value="" disabled>Choose a local branch</option>
-      {#each repo?.branches ?? [] as b (b)}<option value={b}>{b}</option>{/each}
-    </select></label>
+    <BranchInput label="Existing branch" branches={repo?.branches ?? []} bind:value={existingBranch} placeholder="Search local branches" required />
     <label>New branch<input bind:value={branch} required placeholder="feature/my-change" spellcheck="false" /></label>
     <label>Destination (optional)<input bind:value={path} placeholder="Full path to a new folder" spellcheck="false" /></label>
     <p class="hint">Default: {repo?.defaultLocation} / branch-{branch.replace(/[^a-zA-Z0-9_-]/g, "-") || "name"}. Existing folders are never overwritten.</p>
@@ -98,6 +102,8 @@
   {:else if initial}
     <label>Folder<input value={path} disabled /></label>
     <p class="hint">{initial.kind === "worktree" ? "Worktree folders are managed by Git. You can rename or regroup this workspace." : "The root workspace follows the project root; edit the project to change it."}</p>
+  {:else}
+    <p class="hint">Uses the project root: {project?.rootPath}</p>
   {/if}
   <label>Name<input bind:value={name} required={!!initial} placeholder={kind === "main" ? "root" : "Folder name"} /></label>
   <label>Feature
@@ -108,20 +114,3 @@
   </label>
 
 </FormDialog>
-
-<style>
-  fieldset {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin: 0;
-    padding: 6px 8px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-  }
-  legend {
-    padding: 0 4px;
-    font-size: 11px;
-    color: var(--muted);
-  }
-</style>

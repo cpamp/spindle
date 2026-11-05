@@ -14,7 +14,7 @@
   async function submit() {
     switch (t.kind) {
       case "project":
-        await updateProject(t.project.id, { name, rootPath: t.project.rootPath });
+        await updateProject(t.project.id, { name, rootPath: t.project.rootPath, defaultBranch: t.project.defaultBranch });
         break;
       case "feature":
         await renameFeature(t.feature.id, name);

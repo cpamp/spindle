@@ -880,3 +880,27 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   - The focused workspace's status reloads through `watchWorkspace`: no polling (D34, D47).
 - **Alternatives:** Reserving space above the panes, which spends height on something usually empty.
 - **Reason:** The user's decision: the popping-up bar was jarring.
+
+### D60. Projects choose a default branch, and new workspaces start on a worktree
+- **Decision:** A project can save a default branch, preselected as the base of new worktrees. The
+  new-workspace dialog opens on New worktree and picks its folder type from tiles like the provider
+  tiles of D58, now shared as `ChoiceTiles`.
+- **Details:**
+  - Without a default, or once that branch is gone, the base is the checked-out branch as before.
+    The base stays editable in the dialog, so this only changes the starting selection.
+  - The default is set in Edit project, because the branch list needs a saved project to read from.
+    A deleted default stays set with a note, so saving the dialog doesn't silently clear it.
+  - A folder that isn't a repository falls back to what the dialog offered before: the project root,
+    or an existing folder once the root is added.
+- **Alternatives:** Detecting the remote's default branch, which isn't always the branch work starts from.
+- **Reason:** The user's decision: most new workspaces are worktrees off one known branch.
+
+### D61. Branch dropdowns are searchable
+- **Decision:** Every branch choice uses `BranchInput`: a text field that opens a filtered list.
+  Only a listed branch, or nothing, becomes the value; other text is put back when the field settles.
+- **Details:**
+  - Opening shows every branch; typing filters by any part of the name, ignoring case.
+  - Escape closes only the list, and Enter submits the form only while the list is closed.
+  - The list is `position: fixed`, so a scrolling dialog can't clip it.
+- **Alternatives:** `<datalist>`, whose support and styling vary across the webviews Tauri uses.
+- **Reason:** The user's decision: repositories can have too many branches to scroll through.
