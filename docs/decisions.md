@@ -998,3 +998,25 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   payload with no transcript, and a notification received before any root ID must all leave
   saved/runtime conversation identity unchanged. Explicit `/clear` and resume events still update it.
 - **Supersedes:** D64's original notification-based ID fallback and retired-ID tracking.
+
+
+### D66. Running agents show working or idle
+- **Decision:** `SessionInfo.activity: "working" | "idle" | null`, a runtime overlay on `running`
+  like attention (D37), tracked per session by a pure `ActivityTracker`.
+  - **Hook edges (exact):** Claude's injected settings also register `UserPromptSubmit` → working.
+    Claude `Stop` and Codex `notify` (`agent-turn-complete`) → idle. Completion events from Codex
+    internal runs are already discarded before this point (D65).
+  - **Output timing (fallback):** both CLIs animate a spinner/timer during a turn and are silent at
+    their prompt. Output arriving more than 500 ms after the last input write or resize, in at
+    least 3 of the last 4 one-second ticks, → working. 10 s without output → idle. Only arrival
+    times are used; bytes are never read as text (Spec §7).
+  - Unknown (`null`) until the first evidence; reported only while `running`.
+- **Alternatives:** Codex `hooks.UserPromptSubmit` (exact turn start, but each new Codex hook must be
+  reviewed and trusted in `/hooks`, D21/D64); Claude `PreToolUse`/`PostToolUse` (a helper process
+  per tool call); a fourth `SessionStatus` variant.
+- **Reason:** No new trust prompts or global configuration. Silence also ends turns the hooks don't
+  report: Claude's `Stop` doesn't fire on a user interrupt, and Codex `notify` reports completion only.
+- **Known limits (unverified against live CLIs):** a Claude permission prompt is silent, so after
+  10 s the agent shows idle (its attention badge still says it needs permission) until output
+  resumes. A CLI that stops animating during a long tool call would read as idle until it outputs
+  again. Thresholds are constants in `notifications/activity.rs`.

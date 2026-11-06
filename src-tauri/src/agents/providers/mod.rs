@@ -353,7 +353,8 @@ mod cli_tests {
         }]}]);
         assert_eq!(written["hooks"]["Notification"], expected);
         assert_eq!(written["hooks"]["Stop"], expected);
-        assert_eq!(written["hooks"].as_object().unwrap().len(), 3);
+        assert_eq!(written["hooks"]["UserPromptSubmit"], expected);
+        assert_eq!(written["hooks"].as_object().unwrap().len(), 4);
         // Exec form: no shell, so no quoting, and no `"` reaches a `.cmd` shim's command line.
         assert!(setup.args.iter().all(|a| !a.contains('"')));
         // Idempotent.

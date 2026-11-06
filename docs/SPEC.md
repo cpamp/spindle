@@ -100,7 +100,8 @@ Session resumption: where the installed CLI lets you set or read a session ID an
 
 ## 7. Attention and notifications
 
-Session states: `stopped`, `running`, `needs_attention`, `exited(code)`.
+Session states: `stopped`, `running`, `needs_attention`, `exited(code)`. A running agent is also
+shown as `working` (busy with a turn) or `idle` (at its prompt) when that is known (D66).
 
 Detection, in priority order:
 

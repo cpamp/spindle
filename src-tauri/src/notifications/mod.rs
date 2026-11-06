@@ -1,6 +1,7 @@
 //! Attention detection and notifications (Spec §7): provider hook events, terminal fallbacks,
 //! per-session attention state, and OS notifications.
 
+pub mod activity;
 pub mod attention;
 pub mod bell;
 pub mod events;

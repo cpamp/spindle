@@ -125,6 +125,7 @@ select:disabled, input:disabled { opacity: 0.6; }
 /* Status dots (see dotState): shape and colour both carry the state. */
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; border: 1.5px solid var(--muted); background: none; }
 .dot.running { background: var(--ok); border-color: var(--ok); }
+.dot.idle { border-color: var(--ok); }
 .dot.stopping { background: var(--warn); border-color: var(--warn); border-radius: 2px; }
 .dot.exited { background: var(--muted); }
 .dot.failed { background: var(--danger); border-color: var(--danger); border-radius: 1px; transform: rotate(45deg) scale(0.9); }

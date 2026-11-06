@@ -5,7 +5,7 @@ use agent_organizer_lib::agents::configuration::{AgentUpdate, NewAgent, StartMod
 use agent_organizer_lib::agents::hierarchy::NewProject;
 use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
 use agent_organizer_lib::domain::{
-    Agent, AttentionReason, ProviderId, SessionId, SessionInfo, Strength,
+    Activity, Agent, AttentionReason, ProviderId, SessionId, SessionInfo, SessionStatus, Strength,
 };
 use agent_organizer_lib::notifications::Notification;
 use agent_organizer_lib::notifications::hook::{ENDPOINT_VAR, SESSION_VAR};
@@ -795,4 +795,67 @@ fn a_lifecycle_hook_emitted_during_spawn_survives_launch_id_persistence() {
             Some(conversation.as_str())
         );
     }
+}
+
+impl Env {
+    fn wait_activity(&self, id: SessionId, activity: Activity) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let session = self.session(id);
+            if session.activity == Some(activity) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "not {activity:?}: {:?}",
+                session.activity
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
+fn prompt_and_stop_hooks_switch_between_working_and_idle() {
+    let env = Env::new();
+    let agent = env.shell_agent("Hooked");
+    let id = env.start(&agent);
+    assert_eq!(env.session(id).activity, None);
+    env.hook(
+        id,
+        "claude",
+        r#"{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"hi"}"#,
+    );
+    env.wait_activity(id, Activity::Working);
+    env.hook(id, "claude", CLAUDE_STOP);
+    env.wait_activity(id, Activity::Idle);
+    env.hook(
+        id,
+        "claude",
+        r#"{"session_id":"s","hook_event_name":"UserPromptSubmit","prompt":"again"}"#,
+    );
+    env.wait_activity(id, Activity::Working);
+    env.hook(id, "codex", CODEX_TURN);
+    env.wait_activity(id, Activity::Idle);
+}
+
+#[test]
+fn steady_output_without_hooks_reads_as_working() {
+    let env = Env::new();
+    let agent = env.script_agent(
+        "Spinner",
+        "1..40 | % { [Console]::Write('.'); Start-Sleep -Milliseconds 250 }; Start-Sleep 60",
+        "i=0; while [ $i -lt 40 ]; do printf .; sleep 0.25; i=$((i+1)); done; sleep 60",
+    );
+    let id = env.start(&agent);
+    env.wait_activity(id, Activity::Working);
+    let stopped = Instant::now();
+    env.manager.stop(id).unwrap();
+    // Activity is only reported for running sessions.
+    let deadline = stopped + Duration::from_secs(10);
+    while env.session(id).status == SessionStatus::Running {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(env.session(id).activity, None);
 }

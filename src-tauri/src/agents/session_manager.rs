@@ -12,6 +12,7 @@ use super::providers::{HookCommand, LaunchRequest, ProviderError, ProviderRegist
 use crate::domain::{
     AttentionReason, ProviderId, ProviderInfo, SessionId, SessionInfo, SessionStatus,
 };
+use crate::notifications::activity::ActivityTracker;
 use crate::notifications::bell::BellDetector;
 use crate::notifications::hook::{ENDPOINT_VAR, SESSION_VAR};
 use crate::notifications::{HookMessage, Notification, Raised, Tracker};
@@ -26,7 +27,7 @@ const INTERRUPT_GRACE: Duration = Duration::from_millis(500);
 const CLOSE_GRACE: Duration = Duration::from_millis(2500);
 /// How long `close` waits for a killed tree to be reported before removing the session anyway.
 const KILL_GRACE: Duration = Duration::from_secs(5);
-/// How often quiet-after-activity is checked.
+/// How often quiet-after-activity and working/idle are checked.
 const ATTENTION_TICK: Duration = Duration::from_secs(1);
 
 pub trait SessionEvents: Send + Sync {
@@ -134,6 +135,8 @@ pub(super) struct Entry {
     stop_requested: Arc<AtomicBool>,
     /// Shared with the output observer, which may run before the entry is registered.
     attention: Arc<Mutex<Tracker>>,
+    /// Working/idle (D66). Shared with the output observer like `attention`.
+    activity: Arc<Mutex<ActivityTracker>>,
     term: TerminalSession,
 }
 
@@ -282,8 +285,15 @@ impl SessionManager {
             spec.env.push((SESSION_VAR.into(), id.to_string()));
         }
         let attention = Arc::new(Mutex::new(Tracker::default()));
+        let activity = Arc::new(Mutex::new(ActivityTracker::new(Instant::now())));
         let observer = agent_id.clone().map(|agent| {
-            output_observer(Arc::downgrade(&self.inner), id, agent, attention.clone())
+            output_observer(
+                Arc::downgrade(&self.inner),
+                id,
+                agent,
+                attention.clone(),
+                activity.clone(),
+            )
         });
 
         let status = Arc::new(Mutex::new(SessionStatus::Running));
@@ -340,6 +350,7 @@ impl SessionManager {
             pid: term.pid(),
             status: SessionStatus::Running,
             attention: None,
+            activity: None,
             started_at_ms: now_ms(),
         };
         let entry = Arc::new(Entry {
@@ -349,6 +360,7 @@ impl SessionManager {
             status,
             stop_requested,
             attention,
+            activity,
             term,
         });
         let info = entry.snapshot();
@@ -394,12 +406,17 @@ impl SessionManager {
     }
 
     pub fn write(&self, id: SessionId, data: Vec<u8>) -> Result<(), SessionError> {
-        self.get(id)?.term.write(data);
+        let entry = self.get(id)?;
+        lock(&entry.activity).input(Instant::now());
+        entry.term.write(data);
         Ok(())
     }
 
+    /// A resize makes the CLI redraw; like typing, that output isn't the agent working.
     pub fn resize(&self, id: SessionId, size: TermSize) -> Result<(), SessionError> {
-        Ok(self.get(id)?.term.resize(size)?)
+        let entry = self.get(id)?;
+        lock(&entry.activity).input(Instant::now());
+        Ok(entry.term.resize(size)?)
     }
 
     /// Starts stopping the session and returns immediately; the exit arrives as an event.
@@ -582,6 +599,16 @@ impl Inner {
                 }
             }
         }
+        let activity_changed = {
+            let mut activity = lock(&entry.activity);
+            let started = hook.event.turn_started && activity.turn_started(Instant::now());
+            let finished = hook.event.reason == Some(AttentionReason::TurnComplete)
+                && activity.turn_finished();
+            started || finished
+        };
+        if activity_changed {
+            self.publish();
+        }
         if let Some(reason) = hook.event.reason {
             self.raise(hook.session, reason, hook.event.message);
         }
@@ -624,11 +651,22 @@ impl Inner {
         }
     }
 
-    /// Raises `Quiet` for sessions whose unfocused output has gone silent.
+    /// Updates working/idle, and raises `Quiet` for sessions whose unfocused output has gone
+    /// silent.
     fn tick(&self) {
         let entries: Vec<_> = lock(&self.sessions).values().cloned().collect();
         if entries.is_empty() {
             return;
+        }
+        let now = Instant::now();
+        let mut activity_changed = false;
+        for entry in &entries {
+            if entry.info.agent_id.is_some() && *lock(&entry.status) == SessionStatus::Running {
+                activity_changed |= lock(&entry.activity).tick(now);
+            }
+        }
+        if activity_changed {
+            self.publish();
         }
         let Ok(settings) = self.store.settings().map(|s| s.notifications) else {
             return;
@@ -671,6 +709,9 @@ impl Entry {
             attention: (status == SessionStatus::Running)
                 .then(|| lock(&self.attention).current().cloned())
                 .flatten(),
+            activity: (status == SessionStatus::Running)
+                .then(|| lock(&self.activity).current())
+                .flatten(),
             ..self.info.clone()
         }
     }
@@ -687,18 +728,22 @@ impl Entry {
     }
 }
 
-/// Counts output for quiet detection and finds bells (D38). Runs on the PTY reader thread.
+/// Counts output for quiet detection, times it for working/idle and finds bells (D38, D66).
+/// Runs on the PTY reader thread.
 fn output_observer(
     inner: Weak<Inner>,
     id: SessionId,
     agent: String,
     attention: Arc<Mutex<Tracker>>,
+    activity: Arc<Mutex<ActivityTracker>>,
 ) -> OutputObserver {
     let mut bells = BellDetector::default();
     Box::new(move |data: &[u8]| {
         let Some(inner) = inner.upgrade() else { return };
         let focused = inner.is_focused(&agent);
-        lock(&attention).output(data.len(), focused, Instant::now());
+        let now = Instant::now();
+        lock(&attention).output(data.len(), focused, now);
+        lock(&activity).output(now);
         if bells.feed(data) > 0 {
             inner.raise(id, AttentionReason::Bell, None);
         }

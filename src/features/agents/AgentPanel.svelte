@@ -44,7 +44,7 @@
     <span class="dot {dotState(session)}" aria-hidden="true"></span>
     <strong>{agent.name}</strong>
     <span class="meta" title={workspace?.path}>
-      {treeStore.providerName(agent.provider)} · {workspace?.name ?? "?"} · {session ? statusLabel(session.status) : "stopped"}
+      {treeStore.providerName(agent.provider)} · {workspace?.name ?? "?"} · {session ? statusLabel(session.status, session.activity) : "stopped"}
     </span>
     {#if attention}
       <span class="attention" class:weak={attention.strength !== "hook"} title={attentionLabel(attention)}>!</span>

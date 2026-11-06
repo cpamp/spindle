@@ -18,6 +18,8 @@ export interface Attention {
   sinceMs: number;
 }
 
+export type Activity = "working" | "idle";
+
 export interface SessionInfo {
   id: number;
   title: string;
@@ -31,6 +33,8 @@ export interface SessionInfo {
   status: SessionStatus;
   /** Set while a running session needs the user (Spec §7). */
   attention: Attention | null;
+  /** Whether a running agent is busy with a turn; null until there's evidence either way (D66). */
+  activity: Activity | null;
   startedAtMs: number;
 }
 

@@ -1,20 +1,22 @@
-import type { Attention, SessionInfo, SessionStatus } from "../../services/sessions";
+import type { Activity, Attention, SessionInfo, SessionStatus } from "../../services/sessions";
 
 /** Status dot classes: shape and colour differ, so they read without relying on colour alone. */
-export type DotState = "stopped" | "running" | "stopping" | "exited" | "failed";
+export type DotState = "stopped" | "running" | "idle" | "stopping" | "exited" | "failed";
 
 export function dotState(session: SessionInfo | undefined): DotState {
   if (!session) return "stopped";
   const { status } = session;
+  if (status.state === "running" && session.activity === "idle") return "idle";
   if (status.state !== "exited") return status.state;
   if (status.stopped) return "stopped";
   return status.code === 0 ? "exited" : "failed";
 }
 
-export function statusLabel(status: SessionStatus): string {
+/** A running session shows what it's doing when that's known (D66). */
+export function statusLabel(status: SessionStatus, activity: Activity | null = null): string {
   switch (status.state) {
     case "running":
-      return "running";
+      return activity ?? "running";
     case "stopping":
       return "stopping…";
     case "exited":
@@ -37,6 +39,9 @@ export function attentionLabel(attention: Attention): string {
 
 export interface SessionSummary {
   running: number;
+  /** Running sessions known to be busy with a turn, or waiting at their prompt. */
+  working: number;
+  idle: number;
   stopping: number;
   /** Live sessions that need the user, the longest waiting first. */
   attention: SessionInfo[];
@@ -46,6 +51,8 @@ export function summarizeSessions(sessions: SessionInfo[]): SessionSummary {
   const live = sessions.filter((s) => s.status.state !== "exited");
   return {
     running: live.filter((s) => s.status.state === "running").length,
+    working: live.filter((s) => s.status.state === "running" && s.activity === "working").length,
+    idle: live.filter((s) => s.status.state === "running" && s.activity === "idle").length,
     stopping: live.filter((s) => s.status.state === "stopping").length,
     attention: live.filter((s) => s.attention).sort((a, b) => (a.attention?.sinceMs ?? 0) - (b.attention?.sinceMs ?? 0)),
   };

@@ -201,7 +201,7 @@
                   <span class="attention" class:weak={attention.strength !== "hook"} title={attentionLabel(attention)}>!</span>
                   <span class="status needs" class:weak={attention.strength !== "hook"}>{attention.strength === "hook" ? "needs attention" : "attention?"}</span>
                 {:else}
-                  <span class="status">{session ? statusLabel(session.status) : treeStore.providerName(agent.provider)}</span>
+                  <span class="status">{session ? statusLabel(session.status, session.activity) : treeStore.providerName(agent.provider)}</span>
                 {/if}
               </button>
               {@render more(() => agentMenu(agentNode, node), agent.name)}

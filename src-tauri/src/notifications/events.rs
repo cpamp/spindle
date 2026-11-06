@@ -24,6 +24,9 @@ pub struct HookEvent {
     pub message: Option<String>,
     pub provider_session_id: Option<String>,
     pub session_start: bool,
+    /// The user submitted a prompt: a turn begins (D66).
+    #[serde(default)]
+    pub turn_started: bool,
 }
 
 fn conversation_id(value: Option<&str>) -> Option<String> {
@@ -49,16 +52,28 @@ pub fn parse_session_start(input: &[u8]) -> Option<HookEvent> {
         message: None,
         provider_session_id: Some(conversation_id(value.get("session_id")?.as_str())?),
         session_start: true,
+        turn_started: false,
     })
 }
 
-/// Claude Code hook input (stdin JSON). `Notification` and `Stop` are configured; other events
+/// Claude Code hook input (stdin JSON). `Notification`, `Stop`, `SessionStart` and
+/// `UserPromptSubmit` are configured; other events
 /// and notification types that don't need the user are ignored.
 pub fn parse_claude(input: &[u8]) -> Option<HookEvent> {
     let value: serde_json::Value = serde_json::from_slice(input).ok()?;
     let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str);
-    if field("hook_event_name")? == "SessionStart" {
-        return parse_session_start(input);
+    match field("hook_event_name")? {
+        "SessionStart" => return parse_session_start(input),
+        "UserPromptSubmit" => {
+            return Some(HookEvent {
+                reason: None,
+                message: None,
+                provider_session_id: conversation_id(field("session_id")),
+                session_start: false,
+                turn_started: true,
+            });
+        }
+        _ => {}
     }
     let reason = match field("hook_event_name")? {
         "Stop" => AttentionReason::TurnComplete,
@@ -81,6 +96,7 @@ pub fn parse_claude(input: &[u8]) -> Option<HookEvent> {
         message,
         provider_session_id: conversation_id(field("session_id")),
         session_start: false,
+        turn_started: false,
     })
 }
 
@@ -95,6 +111,7 @@ pub fn parse_codex(arg: &str) -> Option<HookEvent> {
                 value.get("thread-id").and_then(serde_json::Value::as_str),
             ),
             session_start: false,
+            turn_started: false,
         }),
         _ => None,
     }
@@ -147,6 +164,7 @@ mod tests {
                 message: None,
                 provider_session_id: Some("740c6599-dbd4-49c1-8237-dded5151da9e".into()),
                 session_start: false,
+                turn_started: false,
             })
         );
     }
@@ -160,6 +178,7 @@ mod tests {
                 message: Some("Claude needs your permission to use Bash".into()),
                 provider_session_id: None,
                 session_start: false,
+                turn_started: false,
             })
         );
     }
@@ -187,6 +206,21 @@ mod tests {
                 "{kind}"
             );
         }
+    }
+
+    #[test]
+    fn claude_prompt_submit_starts_a_turn_without_attention() {
+        let input = br#"{"session_id":"740c6599-dbd4-49c1-8237-dded5151da9e","transcript_path":"/x.jsonl","hook_event_name":"UserPromptSubmit","prompt":"secret text"}"#;
+        assert_eq!(
+            parse_claude(input),
+            Some(HookEvent {
+                reason: None,
+                message: None,
+                provider_session_id: Some("740c6599-dbd4-49c1-8237-dded5151da9e".into()),
+                session_start: false,
+                turn_started: true,
+            })
+        );
     }
 
     #[test]
@@ -225,6 +259,7 @@ mod tests {
                 message: None,
                 provider_session_id: Some("01a192b3-7771-79a2-9c00-a853b37b7a96".into()),
                 session_start: false,
+                turn_started: false,
             })
         );
         assert_eq!(parse_codex(r#"{"type":"approval-requested"}"#), None);
@@ -287,12 +322,13 @@ mod tests {
                 message: Some("m".into()),
                 provider_session_id: None,
                 session_start: false,
+                turn_started: false,
             },
         };
         let json = serde_json::to_string(&message).unwrap();
         assert_eq!(
             json,
-            r#"{"session":42,"provider":"claude_code","reason":"permission","message":"m","provider_session_id":null,"session_start":false}"#
+            r#"{"session":42,"provider":"claude_code","reason":"permission","message":"m","provider_session_id":null,"session_start":false,"turn_started":false}"#
         );
         assert_eq!(serde_json::from_str::<HookMessage>(&json).unwrap(), message);
     }

@@ -96,7 +96,8 @@ impl Provider for ClaudeCode {
     }
 }
 
-/// Exec-form hooks (no shell, so no quoting) for every `Notification` and for `Stop`. Claude
+/// Exec-form hooks (no shell, so no quoting) for every `Notification`, `Stop`, `SessionStart`
+/// and `UserPromptSubmit` (D66). Claude
 /// Code adds these to the user's own hooks.
 pub fn hook_settings(program: &Path) -> serde_json::Value {
     let hooks = serde_json::json!([{
@@ -107,5 +108,10 @@ pub fn hook_settings(program: &Path) -> serde_json::Value {
             "timeout": 10,
         }]
     }]);
-    serde_json::json!({ "hooks": { "Notification": hooks, "Stop": hooks, "SessionStart": hooks } })
+    serde_json::json!({ "hooks": {
+        "Notification": hooks,
+        "Stop": hooks,
+        "SessionStart": hooks,
+        "UserPromptSubmit": hooks,
+    } })
 }

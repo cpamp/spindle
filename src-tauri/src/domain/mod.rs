@@ -78,6 +78,16 @@ impl AttentionReason {
     }
 }
 
+/// What a running agent is doing (D66). Runtime only, never saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Activity {
+    /// A turn is in progress.
+    Working,
+    /// Waiting at its prompt.
+    Idle,
+}
+
 /// Why a running session needs the user (Spec §7). Runtime only, never saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,6 +114,8 @@ pub struct SessionInfo {
     pub status: SessionStatus,
     /// Set while a running session needs the user.
     pub attention: Option<Attention>,
+    /// Whether a running agent is busy with a turn; `None` until there's evidence either way.
+    pub activity: Option<Activity>,
     pub started_at_ms: u64,
 }
 

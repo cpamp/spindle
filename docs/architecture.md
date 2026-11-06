@@ -18,6 +18,7 @@ src-tauri/src/
     events.rs           provider hook payloads → normalized attention events (pure parsers)
     hook.rs             `attention-hook` helper: run by provider hooks, forwards over IPC
     attention.rs        per-session attention tracker (raise/clear/quiet/debounce; pure)
+    activity.rs         per-session working/idle tracker (hook edges + output timing; pure)
     bell.rs             BEL detector that skips OSC/DCS string terminators
     toast.rs            Windows toasts with click activation
   terminal/
@@ -228,6 +229,12 @@ PTY output → BEL detector, unfocused byte count; 1 s ticker → quiet ──�
   shows a WinRT toast. Its click handler restores and focuses the main window and emits
   `attention-activate`; the page expands the tree to that agent and selects it, and the focus
   report then clears the attention.
+- **Working / idle (D66).** Each entry also owns an `ActivityTracker`. Claude `UserPromptSubmit`
+  sets `working`; Claude `Stop` and Codex `notify` set `idle`. The output observer and the 1 s
+  ticker fill the gaps: output not within 500 ms of input or a resize, in 3 of the last 4 ticks,
+  means `working`; 10 s of silence means `idle`. `SessionInfo.activity` is shown only while
+  `running` and is `null` until there is evidence. The UI labels running agents "working" / "idle"
+  (hollow dot for idle) and the status bar counts both.
 
 
 ## Split view, keyboard and errors (Phase 6)

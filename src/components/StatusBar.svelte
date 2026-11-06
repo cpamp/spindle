@@ -63,9 +63,11 @@
 </script>
 
 <footer aria-label="Status bar">
-  <span class="item" title="Agents with a running session">
-    <span class="dot" class:running={summary.running > 0} aria-hidden="true"></span>
+  <span class="item" title="Agents with a running session. Working: busy with a turn. Idle: waiting at its prompt.">
+    <span class="dot" class:running={summary.running > summary.idle} class:idle={summary.running > 0 && summary.running === summary.idle} aria-hidden="true"></span>
     {summary.running === 0 ? "No agents" : summary.running === 1 ? "1 agent" : `${summary.running} agents`} running
+    {#if summary.working}· {summary.working} working{/if}
+    {#if summary.idle}· {summary.idle} idle{/if}
   </span>
   {#if summary.stopping}
     <span class="item">
