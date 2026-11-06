@@ -107,5 +107,5 @@ pub fn hook_settings(program: &Path) -> serde_json::Value {
             "timeout": 10,
         }]
     }]);
-    serde_json::json!({ "hooks": { "Notification": hooks, "Stop": hooks } })
+    serde_json::json!({ "hooks": { "Notification": hooks, "Stop": hooks, "SessionStart": hooks } })
 }

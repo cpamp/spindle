@@ -5,6 +5,8 @@
   import { ui, type MenuItem } from "../../state/ui.svelte";
   import { start, stop } from "../agents/actions";
   import { startOptions } from "../agents/start";
+  import { dockDrag } from "../layout/dockDrag.svelte";
+  import { MAX_PANES } from "../layout/layout";
   import { attentionLabel, dotState, statusLabel } from "../sessions/status";
   import {
     agentOrder,
@@ -112,8 +114,14 @@
           ...(options.canResume ? [{ label: "Resume session", action: () => void start(agent.id, "resume") }] : []),
           { label: "New session", disabled: !options.canStart, title: options.note ?? undefined, action: () => void start(agent.id, "new") },
         ];
+    const shown = ui.layout.panes.some((p) => p.agentId === agent.id);
+    const full = !shown && ui.layout.panes.length >= MAX_PANES;
+    const fullReason = full ? `A view holds ${MAX_PANES} panes` : undefined;
     return [
       ...lifecycle,
+      "separator",
+      { label: "Open to the right", disabled: full, title: fullReason, action: () => ui.openBeside(agent.id, "right") },
+      { label: "Open below", disabled: full, title: fullReason, action: () => ui.openBeside(agent.id, "bottom") },
       "separator",
       { label: "Rename…", action: () => ui.open({ kind: "rename", target: { kind: "agent", agent } }) },
       { label: "Edit agent…", action: () => ui.open({ kind: "agent", workspaceId: agent.workspaceId, agent }) },
@@ -185,7 +193,7 @@
               oncontextmenu={(e) => openMenu(e, agentMenu(agentNode, node))}
               role="none"
             >
-              <button class="node" onclick={() => ui.select(agent.id)} aria-current={ui.selectedAgentId === agent.id} title={agentTitle(agent.name, agent.id)}>
+              <button class="node" onclick={() => ui.select(agent.id)} onpointerdown={(e) => dockDrag.begin(e, { kind: "agent", agentId: agent.id }, agent.name)} aria-current={ui.selectedAgentId === agent.id} title={agentTitle(agent.name, agent.id)}>
                 <span class="chevron empty" aria-hidden="true">▸</span>
                 <span class="dot {dotState(session)}" aria-hidden="true"></span>
                 <span class="label">{agent.name}</span>
@@ -215,7 +223,6 @@
   <header>
     <h2>Projects</h2>
     <button class="icon-button" title="New project" aria-label="New project" onclick={() => ui.open({ kind: "project" })}>+</button>
-    <button class="icon-button" title="Settings" aria-label="Settings" onclick={() => ui.open({ kind: "settings" })}>⚙</button>
   </header>
 
   {#if treeStore.loaded && projects.length === 0}

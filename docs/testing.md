@@ -61,13 +61,15 @@ Optional installed-CLI smoke: `cargo test --test sessions phase2_installed_provi
 | 5.5 | Toggles | Global notifications off; per-agent off | Badges still show; no toasts |
 | 5.6 | Global config | Hash `~/.claude/settings.json`, `~/.codex/config.toml` before and after | Unchanged |
 | **6** | **Split view, keyboard, polish (Phase 6)** | | |
-| 6.1 | Presets | Toolbar: each of the six presets | Panes arrange as drawn; active preset highlighted |
-| 6.2 | Fill panes | 2×2; click a pane, click an agent; repeat for four agents | Each pane shows its agent; focused pane has the accent edge; sidebar marks agents shown in other panes |
+| 6.1 | Docking | Drag a sidebar agent to a pane's edge, its centre, the line between two panes, and the outer edge of the pane area; drag a pane by its header to each too; press Esc during one | A shaded preview and compass show the result, and the drop matches. Two columns plus the line between gives three columns; two columns plus the bottom edge gives a full-width row below. Esc changes nothing. Running terminals keep their scrollback |
+| 6.2 | Fill panes | Four panes; click a pane, click an agent; repeat for four agents | Each pane shows its agent; focused pane has the accent edge; sidebar marks agents shown in other panes |
 | 6.3 | One view per agent | Click an agent already shown in another pane | Focus moves to that pane; no duplicate |
-| 6.4 | Heavy output 2×2 | Four PowerShell agents in 2×2; in each run `1..300000 \| % { "line $_" }` at once; type into each pane and switch panes during it | All four keep rendering; typing echoes in each pane within ~1 s; sidebar and dialogs stay usable |
-| 6.5 | Resize panes | Change between 2×2, stacked and side by side while output runs | Each terminal refits; `mode con` matches the pane |
+| 6.4 | Heavy output, four panes | Four PowerShell agents in four panes; in each run `1..300000 \| % { "line $_" }` at once; type into each pane and switch panes during it | All four keep rendering; typing echoes in each pane within ~1 s; sidebar and dialogs stay usable |
+| 6.5 | Resize panes | While output runs, drag a divider; focus one and press the arrow keys; press Esc during a drag; try to shrink a pane past its minimum | A guide line follows the drag and the panes change on release. Each terminal refits and `mode con` matches the pane. Esc changes nothing. Panes stop at their minimum |
 | 6.6 | Close pane | × on a pane header | Pane closes; agent keeps running (sidebar dot green) |
-| 6.7 | Persist layout | Quit and restart; also Ctrl+R | Same arrangement, pane contents and focused pane |
+| 6.7 | Persist layout | Quit and restart; also Ctrl+R. Then start from a layout saved by an older version | Same arrangement, sizes, pane contents and focused pane. An older columns, rows or 2×2 layout comes back as it was |
+| 6.7a | Four-pane limit | With four panes, drag a fifth agent from the sidebar, then drag a pane by its header | The sidebar agent can only replace a pane (edge arrows dimmed; "Open to the right" disabled). The pane can still move anywhere |
+| 6.7b | Locks | In three panes, lock two and focus one of them; click, Ctrl+number and drag other agents; try to lock the last unlocked pane; close the unlocked pane; restart | Agents go to the unlocked pane, marked with a dashed edge. An agent already showing just gets focus. The middle of a locked pane offers no drop, but its edges do. The last lock is disabled. Closing unlocks the most recently used pane. Locks survive the restart |
 | 6.8 | Deleted agent | Delete an agent shown in a pane | Pane becomes "Empty pane." |
 | 6.9 | Ctrl+1..9 | Focus a terminal; press Ctrl+1, Ctrl+3, Ctrl+9 | The 1st/3rd/9th agent (sidebar order) is shown; nothing is typed into the terminal |
 | 6.10 | Ctrl+Tab | Ctrl+Tab / Ctrl+Shift+Tab inside a terminal | Next/previous agent; collapsed tree nodes expand to it |
@@ -615,3 +617,53 @@ of the run (`document.hasFocus()` false), so every agent counted as unfocused.
 | Clicking a real toast focuses the app and agent | Toast banners didn't appear on this machine during the run (likely Do Not Disturb; toasts went straight to Notification Center). The user chose to skip clicking. The UI half (event → reveal + select → clear) was exercised; the WinRT `Activated` → window focus path was not. | Run `npm run tauri dev`, start an agent, send a prompt, switch to another agent and another app. Click the toast (or open it from Win+N): the window comes forward with that agent selected and its badge cleared. |
 | Activation from Notification Center after the banner is gone | Dev builds use PowerShell's AUMID (D40). | Same as above, clicking from Win+N. |
 | Installed (bundled) build's toast identity | Not packaged this phase. | Install a bundle, trigger a notification, check the app name shown and the click. |
+
+
+## Session tracking — 2026-11-05
+
+- `cargo test --manifest-path src-tauri/Cargo.toml`: **221 tests passed**, including real
+  PTYs, the hook helper binary, local IPC, SQLite persistence, early startup hooks, `/clear`
+  lifecycle payloads, interactive resume, concurrent agents, retired-ID completion events,
+  ignored exited-session events, and stale running-agent edits. Provider executables are
+  stand-ins; these tests do not require accounts or model calls.
+- Frontend: **160 tests passed**; `npm run check`, `npm run lint`, and `npm run build` passed.
+- `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`, targeted
+  rustfmt checks for changed Rust files, and `git diff --check` passed.
+- Installed **Codex CLI 0.159.2** recognizes the session-only `hooks.SessionStart` override;
+  `hooks/list` reports it as requiring trust. A separate isolated TUI probe confirmed a
+  `SessionStart` payload with `source: startup`, followed by a different UUID with
+  `source: clear` when the first prompt after `/clear` was submitted. `/clear` alone produced
+  no new lifecycle payload. The probe used a helper directory with spaces, a temporary
+  `CODEX_HOME`, a local dummy HTTP endpoint, and test-only hook-trust bypass for its fixed
+  script. It used no account credentials or real model service. The app injects no bypass.
+- Live Claude CLI and native Windows desktop verification remain manual; Claude is not
+  installed in this environment. Real provider conversation resume was not exercised.
+
+Manual follow-up on Windows with both CLIs:
+
+1. Start an agent; for Codex, review and trust the organizer's `SessionStart` hook in `/hooks`.
+2. Send a prompt and check that Edit agent shows the conversation UUID, even while focused
+   and with notifications disabled. The live ID field is read-only.
+3. Use `/clear`, then send a prompt; check that the new conversation ID replaces the old ID.
+4. Stop the agent and Resume; verify that the post-clear conversation is restored. Repeat
+   after restarting the organizer, and with two agents sharing one workspace.
+5. For Codex without trusting hooks, verify that completed-turn notifications do not enable
+   Resume. Trust the hook and send a prompt to capture the root ID. Exit after `/clear` before
+   the next conversation reports an ID: the previous saved ID remains.
+
+
+### Follow-up: Windows internal-run UUID regression (D65)
+
+The initial session-tracking suite allowed notify-based ID capture; a real Windows report
+exposed that assumption as unsafe. Windows Codex 0.166.0 logs contained the reported bad UUID
+for an internal run, while the saved thread index and transcript contained a different main
+conversation UUID. Neither the real thread nor its transcript was deleted or modified during
+diagnosis. The regression suite now rejects unknown/mismatched notify IDs and transcript-less
+lifecycle events. The user can recover the existing conversation by entering its saved root
+UUID in Edit agent, then enabling the trusted SessionStart hook for future tracking.
+
+
+Validation after D65: **121 Rust unit/attention integration tests passed**, including the
+new ephemeral-session regression; **160 frontend tests passed**. Svelte/type checks, ESLint,
+production build, Clippy with warnings denied, targeted rustfmt, and diff whitespace checks
+also passed. Existing Windows user data was inspected read-only and left unchanged.

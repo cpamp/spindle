@@ -40,6 +40,9 @@ pub trait SessionEvents: Send + Sync {
 
     /// The running Git action list changed; clients reload its current snapshot.
     fn git_operations_changed(&self) {}
+
+    /// A reported conversation ID was persisted; clients reload saved agents.
+    fn agent_session_changed(&self) {}
 }
 
 /// What the user is looking at (D39). An agent is focused only while the window is too.
@@ -125,6 +128,7 @@ pub(super) struct Inner {
 pub(super) struct Entry {
     pub(super) title: Mutex<String>,
     pub(super) info: SessionInfo,
+    conversation: Mutex<Option<String>>,
     /// Shared with the exit callback, which may run before the entry is registered.
     status: Arc<Mutex<SessionStatus>>,
     stop_requested: Arc<AtomicBool>,
@@ -170,7 +174,7 @@ impl SessionManager {
         let listener = ipc::Listener::start(Arc::new(move |message: Vec<u8>| {
             let Some(inner) = weak.upgrade() else { return };
             match serde_json::from_slice::<HookMessage>(&message) {
-                Ok(m) => inner.raise(m.session, m.reason, m.message),
+                Ok(m) => inner.handle_hook(m),
                 Err(e) => tracing::debug!(error = %e, "ignoring malformed hook message"),
             }
         }))?;
@@ -245,6 +249,34 @@ impl SessionManager {
             let setup = provider.attention_setup(&hooks.command);
             spec.args.splice(0..0, setup.args);
             spec.env.extend(setup.env);
+            if let Some(parent) = setup.path_prepend {
+                let path = spec
+                    .env
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| {
+                        if cfg!(windows) {
+                            key.eq_ignore_ascii_case("PATH")
+                        } else {
+                            key == "PATH"
+                        }
+                    })
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+                    .or_else(|| std::env::var_os("PATH"))
+                    .unwrap_or_default();
+                let paths = std::iter::once(parent).chain(std::env::split_paths(&path));
+                if let Ok(path) = std::env::join_paths(paths) {
+                    spec.env.retain(|(key, _)| {
+                        if cfg!(windows) {
+                            !key.eq_ignore_ascii_case("PATH")
+                        } else {
+                            key != "PATH"
+                        }
+                    });
+                    spec.env
+                        .push(("PATH".into(), path.to_string_lossy().into_owned()));
+                }
+            }
             spec.env
                 .push((ENDPOINT_VAR.into(), hooks.listener.endpoint().into()));
             spec.env.push((SESSION_VAR.into(), id.to_string()));
@@ -311,6 +343,7 @@ impl SessionManager {
             started_at_ms: now_ms(),
         };
         let entry = Arc::new(Entry {
+            conversation: Mutex::new(info.provider_session_id.clone()),
             title: Mutex::new(info.title.clone()),
             info,
             status,
@@ -503,6 +536,57 @@ impl Inner {
         self.after_raise(&entry, raised, settings.enabled);
     }
 
+    fn handle_hook(&self, hook: HookMessage) {
+        // Starts persist their launch-known ID under this lock. Waiting here also handles hooks
+        // emitted immediately on spawn, before the runtime entry exists.
+        let _lifecycle = lock(&self.lifecycle);
+        let entry = lock(&self.sessions).get(&hook.session).cloned();
+        let Some(entry) = entry else { return };
+        if *lock(&entry.status) != SessionStatus::Running {
+            return;
+        }
+        let Some(agent) = entry.info.agent_id.as_deref() else {
+            return;
+        };
+        if entry.info.provider != ProviderId::Custom && hook.provider != entry.info.provider {
+            return;
+        }
+        if hook.provider == entry.info.provider
+            && let Some(id) = hook
+                .event
+                .provider_session_id
+                .as_deref()
+                .filter(|id| uuid::Uuid::parse_str(id).is_ok())
+        {
+            let mut conversation = lock(&entry.conversation);
+            // Codex internal scratch runs can inherit notify and report unsaved UUIDs.
+            // Completion events may describe the known conversation, but cannot identify a
+            // different main conversation. Only a transcript-backed SessionStart may do that.
+            if !hook.event.session_start && conversation.as_deref().is_some_and(|known| known != id)
+            {
+                return;
+            }
+            if hook.event.session_start && conversation.as_deref() != Some(id) {
+                match self.store.set_agent_session_id(agent, Some(id)) {
+                    Ok(true) => {
+                        *conversation = Some(id.into());
+                        drop(conversation);
+                        if hook.event.session_start {
+                            lock(&entry.attention).clear();
+                        }
+                        self.events.agent_session_changed();
+                        self.publish();
+                    }
+                    Ok(false) => return,
+                    Err(e) => tracing::warn!(error = %e, "saving reported conversation failed"),
+                }
+            }
+        }
+        if let Some(reason) = hook.event.reason {
+            self.raise(hook.session, reason, hook.event.message);
+        }
+    }
+
     fn report_workspace_changed(&self, agent_id: &str) {
         match self.store.agent(agent_id) {
             Ok(Some(agent)) => self.events.workspace_changed(agent.workspace_id),
@@ -580,6 +664,7 @@ impl Entry {
     fn snapshot(&self) -> SessionInfo {
         let status = *lock(&self.status);
         SessionInfo {
+            provider_session_id: lock(&self.conversation).clone(),
             title: lock(&self.title).clone(),
             status,
             // Stopping and exited are shown as such; attention applies to running sessions.

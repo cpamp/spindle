@@ -36,6 +36,8 @@ pub struct LaunchSpec {
 /// Per-session settings that route attention events (Spec §7) back to the app.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AttentionSetup {
+    /// Makes a hook helper available to provider shells without embedding quoted paths in CLI arguments.
+    pub path_prepend: Option<PathBuf>,
     pub env: Vec<(String, String)>,
     /// Placed before every other argument.
     pub args: Vec<String>,
@@ -240,7 +242,7 @@ mod cli_tests {
         let registry = ProviderRegistry::builtin();
         let support = |id| registry.get(id).session_id_support();
         assert_eq!(support(ProviderId::ClaudeCode), SessionIdSupport::Assigned);
-        assert_eq!(support(ProviderId::Codex), SessionIdSupport::Manual);
+        assert_eq!(support(ProviderId::Codex), SessionIdSupport::Reported);
         assert_eq!(support(ProviderId::Cursor), SessionIdSupport::Unsupported);
         assert_eq!(support(ProviderId::Custom), SessionIdSupport::Unsupported);
         assert!(support(ProviderId::Codex).can_resume());
@@ -351,7 +353,7 @@ mod cli_tests {
         }]}]);
         assert_eq!(written["hooks"]["Notification"], expected);
         assert_eq!(written["hooks"]["Stop"], expected);
-        assert_eq!(written["hooks"].as_object().unwrap().len(), 2);
+        assert_eq!(written["hooks"].as_object().unwrap().len(), 3);
         // Exec form: no shell, so no quoting, and no `"` reaches a `.cmd` shim's command line.
         assert!(setup.args.iter().all(|a| !a.contains('"')));
         // Idempotent.
@@ -370,7 +372,9 @@ mod cli_tests {
             setup.args,
             vec![
                 "-c",
-                r"notify=['C:\Program Files\Agent Organizer\agent-organizer.exe','attention-hook','codex']"
+                r"notify=['C:\Program Files\Agent Organizer\agent-organizer.exe','attention-hook','codex']",
+                "-c",
+                "hooks.SessionStart=[{hooks=[{type='command',command='agent-organizer.exe attention-hook codex-session',timeout=10}]}]"
             ]
         );
         assert!(setup.env.is_empty());

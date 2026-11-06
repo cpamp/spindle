@@ -8,6 +8,9 @@ export type ShortcutAction =
   | { kind: "cycle-pane"; delta: 1 | -1 }
   | { kind: "new-agent" }
   | { kind: "toggle-split" }
+  | { kind: "split-right" }
+  | { kind: "split-down" }
+  | { kind: "toggle-lock" }
   | { kind: "toggle-review" }
   | { kind: "focus-sidebar" }
   | { kind: "help" };
@@ -27,6 +30,8 @@ export const SHORTCUTS: { keys: string; action: string }[] = [
   { keys: "Ctrl+Tab / Ctrl+Shift+Tab", action: "Next / previous agent" },
   { keys: "Ctrl+Shift+] / Ctrl+Shift+[", action: "Next / previous pane" },
   { keys: "Ctrl+Shift+S", action: "Toggle split view" },
+  { keys: "Ctrl+Shift+D / Ctrl+Shift+B", action: "Open an empty pane to the right / below" },
+  { keys: "Ctrl+Shift+L", action: "Lock or unlock the focused pane" },
   { keys: "Ctrl+Shift+G", action: "Switch between the Agents and Git tabs" },
   { keys: "Ctrl+Shift+N", action: "New agent in the current workspace" },
   { keys: "Ctrl+Shift+E", action: "Move focus to the sidebar" },
@@ -48,6 +53,12 @@ export function matchShortcut(e: KeyLike): ShortcutAction | null {
       return { kind: "cycle-pane", delta: -1 };
     case "KeyS":
       return { kind: "toggle-split" };
+    case "KeyD":
+      return { kind: "split-right" };
+    case "KeyB":
+      return { kind: "split-down" };
+    case "KeyL":
+      return { kind: "toggle-lock" };
     case "KeyG":
       return { kind: "toggle-review" };
     case "KeyN":

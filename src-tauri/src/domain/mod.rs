@@ -294,6 +294,8 @@ pub struct ProviderInfo {
 pub enum SessionIdSupport {
     /// The app assigns the ID at launch, so every start can later be resumed.
     Assigned,
+    /// The CLI reports IDs through hooks; capture may require hook trust or a completed turn.
+    Reported,
     /// The CLI resumes by ID but offers no reliable way to capture it; the user may enter it.
     Manual,
     /// The CLI can't resume; sessions always start fresh.

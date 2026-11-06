@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::io::Read;
 
 use super::events::{self, HookEvent, HookMessage};
+use crate::domain::ProviderId;
 use crate::platform::ipc;
 
 pub const SUBCOMMAND: &str = "attention-hook";
@@ -28,14 +29,24 @@ pub fn run_if_requested() -> Option<i32> {
 }
 
 fn forward(args: &[OsString]) -> Option<()> {
-    let event = match args.first()?.to_str()? {
-        "claude" => {
+    let provider_name = args.first()?.to_str()?;
+    let provider = if provider_name == "claude" {
+        ProviderId::ClaudeCode
+    } else {
+        ProviderId::Codex
+    };
+    let event = match provider_name {
+        "claude" | "codex-session" => {
             let mut input = Vec::new();
             std::io::stdin()
                 .take(STDIN_MAX)
                 .read_to_end(&mut input)
                 .ok()?;
-            events::parse_claude(&input)
+            if provider_name == "claude" {
+                events::parse_claude(&input)
+            } else {
+                events::parse_session_start(&input)
+            }
         }
         // Codex appends the JSON payload as the last argument.
         "codex" => events::parse_codex(args.last()?.to_str()?),
@@ -43,14 +54,14 @@ fn forward(args: &[OsString]) -> Option<()> {
     }?;
     let endpoint = std::env::var(ENDPOINT_VAR).ok()?;
     let session = std::env::var(SESSION_VAR).ok()?.parse().ok()?;
-    ipc::send(&endpoint, &message(session, event)).ok()
+    ipc::send(&endpoint, &message(session, provider, event)).ok()
 }
 
-pub fn message(session: u64, event: HookEvent) -> Vec<u8> {
+pub fn message(session: u64, provider: ProviderId, event: HookEvent) -> Vec<u8> {
     serde_json::to_vec(&HookMessage {
         session,
-        reason: event.reason,
-        message: event.message,
+        provider,
+        event,
     })
     .expect("hook messages serialize")
 }

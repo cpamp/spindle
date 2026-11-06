@@ -4,7 +4,6 @@
   import ContextMenu from "./components/ContextMenu.svelte";
   import QuitDialog from "./components/QuitDialog.svelte";
   import AgentDialog from "./features/agents/AgentDialog.svelte";
-  import LayoutBar from "./features/layout/LayoutBar.svelte";
   import PaneGrid from "./features/layout/PaneGrid.svelte";
   import { agentOrder, buildTree } from "./features/projects/tree";
   import { matchShortcut, stepAgent, type ShortcutAction } from "./features/shortcuts/shortcuts";
@@ -14,7 +13,7 @@
   import ProjectDialog from "./features/projects/ProjectDialog.svelte";
   import RenameDialog from "./features/projects/RenameDialog.svelte";
   import Sidebar from "./features/projects/Sidebar.svelte";
-  import SettingsDialog from "./features/settings/SettingsDialog.svelte";
+  import SettingsView from "./features/settings/SettingsView.svelte";
   import GitSidebar from "./features/git/GitSidebar.svelte";
   import ReviewView from "./features/git/ReviewView.svelte";
   import ModeStrip from "./components/ModeStrip.svelte";
@@ -44,8 +43,9 @@
   const order = $derived(agentOrder(buildTree(treeStore.tree, [])));
 
   // The backend flags only agents the user isn't looking at, and clears one when it is focused.
+  // The Settings tab shows no agent, though the selection stays for the status bar and shortcuts.
   $effect(() => {
-    setAttentionFocus(windowFocused, ui.selectedAgentId).catch((e) => {
+    setAttentionFocus(windowFocused, ui.settingsOpen ? null : ui.selectedAgentId).catch((e) => {
       ui.error = `Couldn't update attention focus: ${errorMessage(e)}`;
     });
   });
@@ -84,12 +84,21 @@
         if (id) revealAgent(id);
         break;
       }
-      // The panes are hidden in the Git tab; these would change them unseen.
+      // The panes are hidden in the other tabs; these would change them unseen.
       case "cycle-pane":
-        if (!ui.review) ui.cyclePane(action.delta);
+        if (ui.panesVisible) ui.cyclePane(action.delta);
         break;
       case "toggle-split":
-        if (!ui.review) ui.toggleSplit();
+        if (ui.panesVisible) ui.toggleSplit();
+        break;
+      case "split-right":
+        if (ui.panesVisible) ui.splitFocused("right");
+        break;
+      case "split-down":
+        if (ui.panesVisible) ui.splitFocused("bottom");
+        break;
+      case "toggle-lock":
+        if (ui.panesVisible) ui.toggleLock(ui.layout.focused);
         break;
       case "toggle-review":
         if (ui.review) ui.closeReview();
@@ -184,13 +193,14 @@
   }
 </script>
 
-<div class="app">
+<div class="app" class:no-sidebar={ui.settingsOpen}>
   <ModeStrip onGit={() => ui.openGit(selectedWorkspace)} />
-  <aside>
-    {#if ui.review}<GitSidebar review={ui.review} />{:else}<Sidebar />{/if}
-  </aside>
+  {#if !ui.settingsOpen}
+    <aside>
+      {#if ui.review}<GitSidebar review={ui.review} />{:else}<Sidebar />{/if}
+    </aside>
+  {/if}
   <main>
-    {#if !ui.review}<LayoutBar />{/if}
     {#if loadError || quitError || ui.error}
       <div class="error-bar" role="alert">
         <span>
@@ -206,8 +216,8 @@
           }}>×</button>
       </div>
     {/if}
-    <!-- Hidden, not removed: leaving the Git tab mustn't re-attach and replay every terminal. -->
-    <div class="agent-area" class:hidden={!!ui.review}>
+    <!-- Hidden, not removed: leaving another tab mustn't re-attach and replay every terminal. -->
+    <div class="agent-area" class:hidden={!ui.panesVisible}>
       <PaneGrid />
     </div>
     {#if ui.review}
@@ -215,6 +225,9 @@
         <ReviewView review={ui.review} />
       </div>
     {/if}
+    <div class="agent-area" class:hidden={!ui.settingsOpen}>
+      <SettingsView />
+    </div>
   </main>
   <StatusBar workspace={selectedWorkspace} onReveal={revealAgent} />
 </div>
@@ -232,7 +245,6 @@
     {:else if d.kind === "delete"}<DeleteDialog target={d.target} />
     {:else if d.kind === "remove-worktree"}<RemoveWorktreeDialog workspace={d.workspace} />
     {:else if d.kind === "prune-worktrees"}<PruneDialog projectId={d.projectId} paths={d.paths} />
-    {:else if d.kind === "settings"}<SettingsDialog />
     {:else if d.kind === "shortcuts"}<ShortcutsDialog />
     {/if}
   {/key}
@@ -254,6 +266,9 @@
     grid-template-columns: 44px 280px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
     height: 100vh;
+  }
+  .app.no-sidebar {
+    grid-template-columns: 44px minmax(0, 1fr);
   }
   aside {
     display: flex;

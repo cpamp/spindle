@@ -6,6 +6,7 @@ import type { Feature, Project, Workspace } from "../services/projects";
 import { errorMessage } from "../services/sessions";
 import { reconcileReview, type Review } from "../features/git/workspaceList";
 import { parseMode, type DiffMode } from "../features/git/viewMode";
+import { applyDrop, type DockSource, type DropTarget } from "../features/layout/dock";
 import * as panes from "../features/layout/layout";
 import { readStorage, writeStorage } from "./storage";
 
@@ -24,7 +25,6 @@ export type DialogSpec =
   | { kind: "delete"; target: DeleteTarget }
   | { kind: "remove-worktree"; workspace: Workspace }
   | { kind: "prune-worktrees"; projectId: string; paths: string[] }
-  | { kind: "settings" }
   | { kind: "shortcuts" };
 
 export type RenameTarget =
@@ -53,6 +53,8 @@ class UiStore {
   review = $state<Review | null>(null);
   /** What the Git tab showed when it was left, so returning to it loses nothing. */
   private lastReview: Review | null = null;
+  /** Set while the Settings tab shows. Per run, like the Git tab. */
+  settingsOpen = $state(false);
   readonly collapsed = new SvelteSet<string>(parseList(readStorage("local", COLLAPSED_KEY)));
   /** The view chosen for changes; null follows the pane's width (`viewMode.ts`). */
   diffMode = $state<DiffMode | null>(parseMode(readStorage("local", DIFF_MODE_KEY)));
@@ -67,6 +69,11 @@ class UiStore {
    */
   get selectedAgentId(): string | null {
     return this.review ? this.review.agentId : panes.focusedAgent(this.layout);
+  }
+
+  /** The Agents tab shows; its panes stay mounted but hidden in the other tabs. */
+  get panesVisible(): boolean {
+    return !this.review && !this.settingsOpen;
   }
 
   /** The workspace in focus without going through an agent: under review, or clicked. */
@@ -88,12 +95,14 @@ class UiStore {
   /** Opens the Git tab on this workspace, expanding the tree down to it. Agents in the panes keep running. */
   openReview(workspace: Workspace): void {
     this.selectedWorkspaceId = null;
+    this.settingsOpen = false;
     this.reveal([workspace.projectId, workspace.featureId]);
     this.review = { workspaceId: workspace.id, agentId: null };
   }
 
   /** Opens the Git tab where it was left, or else on the given workspace. */
   openGit(workspace: Workspace | undefined): void {
+    this.settingsOpen = false;
     if (this.lastReview?.workspaceId) this.review = this.lastReview;
     else if (workspace) this.openReview(workspace);
     else this.review = { workspaceId: null, agentId: null };
@@ -103,6 +112,13 @@ class UiStore {
   closeReview(): void {
     if (this.review) this.lastReview = this.review;
     this.review = null;
+    this.settingsOpen = false;
+  }
+
+  /** Opens the Settings tab. The Git tab is remembered, as when leaving it for the Agents tab. */
+  openSettings(): void {
+    this.closeReview();
+    this.settingsOpen = true;
   }
 
   /** Selects a workspace in the Git tab. A docked agent stays with its own workspace. */
@@ -135,12 +151,38 @@ class UiStore {
     this.setLayout(panes.cyclePane(this.layout, delta));
   }
 
-  arrange(arrangement: panes.Arrangement, count: number): void {
-    this.setLayout(panes.arrange(this.layout, arrangement, count));
+  /** Opens an empty pane beside the focused one. */
+  splitFocused(side: panes.Side): void {
+    this.selectedWorkspaceId = null;
+    this.setLayout(panes.splitFocused(this.layout, side));
+  }
+
+  /** Drops a dragged pane or sidebar agent. */
+  dock(source: DockSource, target: DropTarget): void {
+    const next = applyDrop(this.layout, source, target);
+    if (next === this.layout) return;
+    this.selectedWorkspaceId = null;
+    this.setLayout(next);
+  }
+
+  /** Opens an agent beside the focused pane, or moves its pane there. */
+  openBeside(agentId: string, side: panes.Side): void {
+    const paneId = this.layout.panes[this.layout.focused]?.id;
+    if (paneId) this.dock({ kind: "agent", agentId }, { kind: "edge", paneId, side });
+  }
+
+  /** Keeps the sizes from a finished divider drag or arrow key. */
+  setSizes(layout: panes.Layout): void {
+    if (layout !== this.layout) this.setLayout(layout);
   }
 
   toggleSplit(): void {
     this.setLayout(panes.toggleSplit(this.layout));
+  }
+
+  /** Locks or unlocks a pane; `canLock` says when locking is refused. */
+  toggleLock(index: number): void {
+    this.setLayout(panes.toggleLock(this.layout, index));
   }
 
   closePane(index: number): void {
@@ -154,8 +196,9 @@ class UiStore {
   }
 
   private setLayout(layout: panes.Layout): void {
-    this.layout = layout;
-    writeStorage("local", LAYOUT_KEY, panes.serializeLayout(layout));
+    const tracked = panes.trackFocus(layout);
+    this.layout = tracked;
+    writeStorage("local", LAYOUT_KEY, panes.serializeLayout(tracked));
   }
 
   setDiffMode(mode: DiffMode): void {

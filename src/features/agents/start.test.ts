@@ -29,6 +29,12 @@ describe("startOptions", () => {
     expect(manual.note).toContain("Edit agent");
   });
 
+  it("offers Resume after Codex reports an ID and explains capture before then", () => {
+    expect(startOptions(agent(ID), provider("reported"), workspace(false), false)).toEqual({ canStart: true, canResume: true, note: null });
+    expect(startOptions(agent(null), provider("reported"), workspace(false), false).note).toContain("/hooks");
+    expect(startOptions(agent(null), provider("reported"), workspace(false), false).canResume).toBe(false);
+  });
+
   it("blocks starts for a missing workspace folder", () => {
     const options = startOptions(agent(ID), provider("assigned"), workspace(true), false);
     expect(options).toMatchObject({ canStart: false, canResume: false });

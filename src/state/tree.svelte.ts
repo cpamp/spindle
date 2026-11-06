@@ -1,5 +1,6 @@
 // Saved configuration (projects, features, workspaces, agents) mirrored from the backend.
 
+import { listen } from "@tauri-apps/api/event";
 import { listProviders, type ProviderId, type ProviderInfo } from "../services/agents";
 import { getTree, type Tree } from "../services/projects";
 
@@ -10,6 +11,7 @@ class TreeStore {
   private revision = 0;
 
   async init(): Promise<void> {
+    await listen("agent-session-changed", () => { void this.refresh(); });
     this.providers = await listProviders();
     await this.refresh();
   }

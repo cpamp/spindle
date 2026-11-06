@@ -3,6 +3,8 @@
   import ChoiceTiles from "../../components/ChoiceTiles.svelte";
   import FormDialog from "../../components/FormDialog.svelte";
   import { createAgent, updateAgent, type Agent, type ProviderId } from "../../services/agents";
+  import { isLive } from "../../services/sessions";
+  import { sessionStore } from "../../state/sessions.svelte";
   import { settingsStore } from "../../state/settings.svelte";
   import { treeStore } from "../../state/tree.svelte";
   import { joinArgs, splitArgs } from "../sessions/args";
@@ -29,7 +31,13 @@
   let advanced = $state(!!initial);
   const info = $derived(treeStore.provider(provider));
   const workspace = $derived(treeStore.tree.workspaces.find((w) => w.id === workspaceId));
+  const session = $derived(initial ? sessionStore.forAgent(initial.id) : undefined);
+  const live = $derived(session ? isLive(session) : false);
   const isCustom = $derived(provider === "custom");
+
+  $effect(() => {
+    if (live) sessionId = session?.providerSessionId ?? "";
+  });
 
   function choose(id: ProviderId) {
     // What was typed for a custom command still gets submitted, so it must stay visible.
@@ -85,10 +93,12 @@
     <label>Extra arguments<input bind:value={args} placeholder='--model "model name"' spellcheck="false" /></label>
     <label>Environment overrides<textarea bind:value={env} placeholder="NAME=value (one per line)" rows="3" spellcheck="false"></textarea></label>
     {#if initial && info && info.sessionIds !== "unsupported"}
-      <label>Session ID<input bind:value={sessionId} placeholder="None" spellcheck="false" /></label>
+      <label>Session ID<input bind:value={sessionId} disabled={live} placeholder="None" spellcheck="false" /></label>
       <p class="hint">
         {#if info.sessionIds === "assigned"}
-          Assigned at each new session and used by Resume. Change it only to resume a different conversation.
+          Assigned at launch and updated when conversation hooks report a change. Used by Resume. Change it only to resume a different conversation.
+        {:else if info.sessionIds === "reported"}
+          Saved automatically by the organizer's trusted SessionStart hook. Review and trust it in Codex /hooks, then send a prompt. Turn notifications alone cannot identify a resumable conversation. Enter a saved conversation UUID to resume it.
         {:else}
           {info.displayName} doesn't report its session ID to the app. Enter a conversation's ID (a UUID) to enable Resume.
         {/if}

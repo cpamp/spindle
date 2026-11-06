@@ -33,6 +33,12 @@ impl SessionEvents for TauriEvents {
         }
     }
 
+    fn agent_session_changed(&self) {
+        if let Err(e) = self.0.emit("agent-session-changed", ()) {
+            tracing::warn!(error = %e, "emitting agent-session-changed failed");
+        }
+    }
+
     fn workspace_changed(&self, workspace_id: String) {
         if let Err(e) = self.0.emit("workspace-changed", workspace_id) {
             tracing::warn!(error = %e, "emitting workspace-changed failed");

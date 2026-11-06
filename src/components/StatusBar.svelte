@@ -103,6 +103,7 @@
     {@const detail = `${workspace.name} · ${workspaceDetail(status)}`}
     <span class="text workspace" title={`${detail}\n${workspace.path}`}>{detail}</span>
   {/if}
+  <button class="help" title="Keyboard shortcuts (Ctrl+Shift+/)" aria-label="Keyboard shortcuts" onclick={() => ui.open({ kind: "shortcuts" })}>?</button>
 </footer>
 
 <style>
@@ -150,6 +151,10 @@
     height: 18px;
     padding: 0 var(--space-2);
     line-height: 1;
+  }
+  .help {
+    width: 18px;
+    padding: 0;
   }
   .needs {
     font-weight: 600;

@@ -2,8 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::domain::SessionId;
 pub use crate::domain::{AttentionReason, Strength};
+use crate::domain::{ProviderId, SessionId};
 
 /// Longest provider message kept for display.
 const MESSAGE_MAX_CHARS: usize = 200;
@@ -12,15 +12,44 @@ const MESSAGE_MAX_CHARS: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookMessage {
     pub session: SessionId,
-    pub reason: AttentionReason,
-    pub message: Option<String>,
+    pub provider: ProviderId,
+    #[serde(flatten)]
+    pub event: HookEvent,
 }
 
-/// A provider event, normalized.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Provider lifecycle and attention data. Lifecycle events do not raise attention.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HookEvent {
-    pub reason: AttentionReason,
+    pub reason: Option<AttentionReason>,
     pub message: Option<String>,
+    pub provider_session_id: Option<String>,
+    pub session_start: bool,
+}
+
+fn conversation_id(value: Option<&str>) -> Option<String> {
+    uuid::Uuid::parse_str(value?)
+        .ok()
+        .map(|id| id.hyphenated().to_string())
+}
+
+/// Lifecycle hooks use the same stdin schema for Claude and Codex.
+pub fn parse_session_start(input: &[u8]) -> Option<HookEvent> {
+    let value: serde_json::Value = serde_json::from_slice(input).ok()?;
+    if value.get("hook_event_name")?.as_str()? != "SessionStart" {
+        return None;
+    }
+    // Ephemeral/internal sessions have no transcript to resume. They may inherit the
+    // main process's hooks and environment, so their IDs must never replace the main ID.
+    value
+        .get("transcript_path")?
+        .as_str()
+        .filter(|path| !path.trim().is_empty())?;
+    Some(HookEvent {
+        reason: None,
+        message: None,
+        provider_session_id: Some(conversation_id(value.get("session_id")?.as_str())?),
+        session_start: true,
+    })
 }
 
 /// Claude Code hook input (stdin JSON). `Notification` and `Stop` are configured; other events
@@ -28,6 +57,9 @@ pub struct HookEvent {
 pub fn parse_claude(input: &[u8]) -> Option<HookEvent> {
     let value: serde_json::Value = serde_json::from_slice(input).ok()?;
     let field = |name: &str| value.get(name).and_then(serde_json::Value::as_str);
+    if field("hook_event_name")? == "SessionStart" {
+        return parse_session_start(input);
+    }
     let reason = match field("hook_event_name")? {
         "Stop" => AttentionReason::TurnComplete,
         "Notification" => match field("notification_type")? {
@@ -44,7 +76,12 @@ pub fn parse_claude(input: &[u8]) -> Option<HookEvent> {
         AttentionReason::TurnComplete => None,
         _ => field("message").and_then(clean),
     };
-    Some(HookEvent { reason, message })
+    Some(HookEvent {
+        reason: Some(reason),
+        message,
+        provider_session_id: conversation_id(field("session_id")),
+        session_start: false,
+    })
 }
 
 /// Codex `notify` payload (the program's last argument).
@@ -52,8 +89,12 @@ pub fn parse_codex(arg: &str) -> Option<HookEvent> {
     let value: serde_json::Value = serde_json::from_str(arg).ok()?;
     match value.get("type")?.as_str()? {
         "agent-turn-complete" => Some(HookEvent {
-            reason: AttentionReason::TurnComplete,
+            reason: Some(AttentionReason::TurnComplete),
             message: None,
+            provider_session_id: conversation_id(
+                value.get("thread-id").and_then(serde_json::Value::as_str),
+            ),
+            session_start: false,
         }),
         _ => None,
     }
@@ -102,8 +143,10 @@ mod tests {
         assert_eq!(
             parse_claude(CLAUDE_STOP.as_bytes()),
             Some(HookEvent {
-                reason: AttentionReason::TurnComplete,
-                message: None
+                reason: Some(AttentionReason::TurnComplete),
+                message: None,
+                provider_session_id: Some("740c6599-dbd4-49c1-8237-dded5151da9e".into()),
+                session_start: false,
             })
         );
     }
@@ -113,8 +156,10 @@ mod tests {
         assert_eq!(
             parse_claude(CLAUDE_PERMISSION.as_bytes()),
             Some(HookEvent {
-                reason: AttentionReason::Permission,
+                reason: Some(AttentionReason::Permission),
                 message: Some("Claude needs your permission to use Bash".into()),
+                provider_session_id: None,
+                session_start: false,
             })
         );
     }
@@ -128,7 +173,7 @@ mod tests {
             "agent_needs_input",
         ] {
             let event = parse_claude(&claude_notification(kind, "Waiting")).unwrap();
-            assert_eq!(event.reason, AttentionReason::Input, "{kind}");
+            assert_eq!(event.reason, Some(AttentionReason::Input), "{kind}");
         }
         for kind in [
             "auth_success",
@@ -176,13 +221,53 @@ mod tests {
         assert_eq!(
             parse_codex(CODEX_TURN),
             Some(HookEvent {
-                reason: AttentionReason::TurnComplete,
-                message: None
+                reason: Some(AttentionReason::TurnComplete),
+                message: None,
+                provider_session_id: Some("01a192b3-7771-79a2-9c00-a853b37b7a96".into()),
+                session_start: false,
             })
         );
         assert_eq!(parse_codex(r#"{"type":"approval-requested"}"#), None);
         assert_eq!(parse_codex(r#"{"thread-id":"x"}"#), None);
         assert_eq!(parse_codex("garbage"), None);
+    }
+
+    #[test]
+    fn session_start_reports_valid_ids_without_attention() {
+        let id = "740c6599-dbd4-49c1-8237-dded5151da9e";
+        for source in ["startup", "clear", "resume", "fork", "compact"] {
+            let input = serde_json::json!({"hook_event_name":"SessionStart", "source":source, "session_id":id, "transcript_path":"/saved/conversation.jsonl"}).to_string();
+            let event = parse_session_start(input.as_bytes()).unwrap();
+            assert_eq!(event.provider_session_id.as_deref(), Some(id));
+            assert!(event.session_start);
+            assert_eq!(event.reason, None);
+            assert_eq!(parse_claude(input.as_bytes()), Some(event));
+        }
+        assert_eq!(
+            parse_session_start(br#"{"hook_event_name":"SessionStart","session_id":"not-a-uuid"}"#),
+            None
+        );
+        assert_eq!(
+            parse_session_start(br#"{"hook_event_name":"SessionStart"}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn ephemeral_session_start_cannot_supply_a_resume_id() {
+        for path in [
+            serde_json::Value::Null,
+            serde_json::json!(""),
+            serde_json::json!("   "),
+        ] {
+            let input = serde_json::json!({
+                "hook_event_name":"SessionStart", "source":"startup",
+                "session_id":"01a1ae20-204a-75b1-b982-8f51268529d9", "transcript_path":path,
+            })
+            .to_string();
+            assert_eq!(parse_session_start(input.as_bytes()), None);
+            assert_eq!(parse_claude(input.as_bytes()), None);
+        }
     }
 
     #[test]
@@ -196,13 +281,18 @@ mod tests {
     fn hook_message_round_trips() {
         let message = HookMessage {
             session: 42,
-            reason: AttentionReason::Permission,
-            message: Some("m".into()),
+            provider: ProviderId::ClaudeCode,
+            event: HookEvent {
+                reason: Some(AttentionReason::Permission),
+                message: Some("m".into()),
+                provider_session_id: None,
+                session_start: false,
+            },
         };
         let json = serde_json::to_string(&message).unwrap();
         assert_eq!(
             json,
-            r#"{"session":42,"reason":"permission","message":"m"}"#
+            r#"{"session":42,"provider":"claude_code","reason":"permission","message":"m","provider_session_id":null,"session_start":false}"#
         );
         assert_eq!(serde_json::from_str::<HookMessage>(&json).unwrap(), message);
     }

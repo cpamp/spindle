@@ -37,6 +37,12 @@ export function startOptions(
             canResume: false,
             note: `${name} doesn't report its session ID to the app, so it starts a new session. To resume a conversation, enter its session ID in Edit agent.`,
           };
+    case "reported":
+      return {
+        canStart: true,
+        canResume: agent.lastProviderSessionId !== null,
+        note: agent.lastProviderSessionId ? null : "Trust the organizer's SessionStart hook in Codex /hooks to save the conversation ID when its first prompt starts. You can also enter a saved conversation's ID in Edit agent.",
+      };
     case "assigned":
       return { canStart: true, canResume: agent.lastProviderSessionId !== null, note: null };
   }

@@ -1,4 +1,4 @@
-//! Codex 0.159.2: interactive resume by UUID; no reliable interactive launch-ID channel.
+//! Codex: resume by UUID; transcript-backed lifecycle hooks identify conversations.
 //! Turn completion reaches the app through a per-session `-c notify=[…]` override (D36).
 use super::{
     AttentionSetup, HookCommand, LaunchRequest, LaunchSpec, Provider, ProviderError,
@@ -66,9 +66,9 @@ impl Provider for Codex {
     ) -> Result<LaunchSpec, ProviderError> {
         self.build(request, Some(id))
     }
-    /// Resume works by UUID, but the ID must come from the user (D21, D27).
+    /// Trusted lifecycle hooks identify resumable conversations; notify is only an attention signal.
     fn session_id_support(&self) -> SessionIdSupport {
-        SessionIdSupport::Manual
+        SessionIdSupport::Reported
     }
     /// TOML literal strings, so the argument has no `"` and survives `codex.cmd` (D7).
     fn attention_setup(&self, hooks: &HookCommand) -> AttentionSetup {
@@ -79,12 +79,29 @@ impl Provider for Codex {
             );
             return AttentionSetup::default();
         }
-        AttentionSetup {
+        let mut setup = AttentionSetup {
             args: vec![
                 "-c".into(),
                 format!("notify=['{program}','{SUBCOMMAND}','codex']"),
             ],
             ..AttentionSetup::default()
+        };
+        // Hook commands run through a shell. Resolve the helper through a session-local PATH
+        // prefix so paths with spaces need no quotes in arguments sent through codex.cmd.
+        let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+        if !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+        {
+            setup.args.extend([
+                "-c".into(),
+                format!("hooks.SessionStart=[{{hooks=[{{type='command',command='{name} {SUBCOMMAND} codex-session',timeout=10}}]}}]"),
+            ]);
+            setup.path_prepend = hooks.program.parent().map(PathBuf::from);
+        } else {
+            tracing::warn!("hook helper filename isn't shell-safe; Codex lifecycle tracking off");
         }
+        setup
     }
 }

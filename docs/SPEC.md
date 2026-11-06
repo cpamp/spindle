@@ -131,7 +131,7 @@ Out of scope: per-agent diffs, editing files, discarding changes, merge, rebase,
 ## 9. UI
 
 - Left sidebar: tree of Project → (Feature) → Workspace → Agent, with status dots, attention badges, and context menus.
-- Main area: the focused terminal; optional split view of 2–4 panes (horizontal/vertical), layout remembered.
+- Main area: the focused terminal; optional split view of 2–4 panes, docked by dragging and resizable, layout remembered.
 - Dialogs: new project, new feature, new workspace (create worktree by default in a repository, existing worktree, existing directory, or project root), new/edit agent.
 - A thin strip switches between the Agents and Git tabs. The Git tab has the same collapsible project tree, where selecting a workspace shows its changes and optionally one of its agents beside them. Fetch is on the project, Pull and Push on the selected workspace.
 - A status bar always spans the bottom of the window: agents running, agents needing attention (click to jump to the longest waiting), running Git actions with Cancel, the last Git success, and the focused workspace's branch and changes.

@@ -473,7 +473,7 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   a PTY has one size: two panes of different sizes would fight over it. The layout is a per-window
   convenience like the selection and collapsed nodes (D30), so it lives in the same place. Panes are
   keyed by a stable ID, so opening or closing one pane doesn't re-attach the others. Splitter dragging
-  is a known gap (report).
+  is a known gap (report). **Superseded in part by D62:** panes now form a split tree, with no presets.
 
 ### D42. Keyboard shortcuts: only chords a terminal gets nothing distinct from
 - **Decision:** One capture-phase `keydown` listener on the window handles a fixed set of chords
@@ -904,3 +904,97 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   - The list is `position: fixed`, so a scrolling dialog can't clip it.
 - **Alternatives:** `<datalist>`, whose support and styling vary across the webviews Tauri uses.
 - **Reason:** The user's decision: repositories can have too many branches to scroll through.
+
+### D62. Panes are docked by dragging, in a split tree
+- **Decision:** A tree of splits replaces the columns, rows and 2×2 presets and the layout bar. Drag an
+  agent's header, or an agent in the sidebar, to dock it. The four-pane limit stays.
+- **Targets:**
+  | Pointer over | Result |
+  |---|---|
+  | The outer 12 px of the pane area | A full-width or full-height pane on that side |
+  | Within 14 px of a divider | A new pane between its neighbours, taking a third from each |
+  | The outer 30% of a pane | A new pane sharing that pane's room |
+  | The middle of a pane | Swaps the panes; from the sidebar, replaces what the pane shows |
+- **Details:**
+  - With four panes, a new agent can only replace a pane, but an existing pane can still move anywhere.
+  - A sidebar agent that a pane already shows moves that pane, because a session has one view.
+  - A lone pane can be dragged too: docking it opens an empty pane on the opposite side, so any first
+    drag can start a split. The compass and outline show from the start of every drag, even where a
+    drop would change nothing, because a drag with no feedback looked like docking didn't exist.
+  - Dividers resize with the mouse or arrow keys. A drag shows a guide and applies on release, so a
+    PTY isn't resized on every frame. Panes stop at 160×90 px when a divider moves.
+  - Panes render as a flat list positioned from the tree. A nested pane would be re-created, and its
+    terminal re-attached, whenever docking gave it a new parent. A swap moves panes, not agents.
+  - Dragging uses pointer events with a 5 px threshold, and Esc cancels.
+  - Without a mouse: Ctrl+Shift+D and Ctrl+Shift+B open an empty pane to the right and below (xterm.js
+    sends nothing for Ctrl+Shift+letter, D42), and the sidebar's agent menu has Open to the right and
+    Open below. The `?` button moved to the status bar.
+  - Ctrl+Shift+S still keeps only the focused pane, and restores the last split's shape with its other
+    panes empty. Layouts saved by older versions are converted when read.
+- **Alternatives:** Tabs in each pane, which a one-agent pane doesn't need. A compass with small buttons
+  as the only targets, which are harder to hit than whole zones. A docking library, which would own
+  the panes' DOM and could re-attach terminals. Resizing live during the drag.
+- **Reason:** The user's decision: arrange agents directly instead of choosing from fixed presets, and
+  allow layouts the presets can't express, such as two columns over one full-width row.
+
+### D63. Panes can be locked to keep their agent
+- **Decision:** A locked pane keeps its agent when another is selected or dropped. At least one pane
+  always stays unlocked, so a selection always has somewhere to go.
+- **Details:**
+  - A selection (sidebar click, Ctrl+1…9, Ctrl+Tab, notification click) goes to the focused pane, or
+    if that is locked, to the most recently focused unlocked pane. That pane is marked with a dashed
+    edge while the focused pane is locked, and focus moves to it on selection.
+  - An agent already showing focuses its pane, locked or not.
+  - Dropping on the middle of a locked pane isn't offered, from the sidebar or from another pane. Docking
+    beside it still is, because that doesn't change its agent. A locked pane can itself be moved or
+    swapped onto an unlocked pane, because the lock protects its agent, not its position.
+  - Lock with the header's icon, the header's menu, or Ctrl+Shift+L. The icon is disabled on the last
+    unlocked pane. Lone and empty panes can't be locked.
+  - If the only unlocked pane closes, the most recently used pane unlocks. Ctrl+Shift+S's collapse to
+    one pane and a deleted agent also unlock. Locks and recency are saved with the layout.
+- **Alternatives:** Marking one pane as the target, which adds a second "current pane" next to the
+  focused one and needs setting up before it does anything.
+- **Reason:** The user's decision: agents being watched shouldn't be replaced by browsing the sidebar.
+
+
+### D64. Track reported conversation IDs independently of attention
+- **Decision:** Extend hook IPC with provider identity, an optional conversation UUID, and a
+  lifecycle marker. Claude's injected settings also register `SessionStart`. Codex gets a
+  session-only `hooks.SessionStart` override; its helper is resolved through a session PATH
+  prefix so no double quotes need to pass through the Windows npm shim. The hook definition
+  stays constant across starts; IDs and IPC endpoints come from the inherited environment.
+- **Trust:** Codex requires the user to review and trust this hook through `/hooks`. No trust
+  bypass or global configuration change is injected. Automatic capture requires this trusted
+  lifecycle hook. The initial notify capture fallback was removed by D65 because notifications
+  can originate from internal unsaved runs.
+  A live Codex 0.159.2 TUI probe also showed that `SessionStart` is deferred until the first
+  prompt of a new conversation, including after `/clear`; trusting hooks does not create a
+  resumable ID for an empty conversation.
+- **Persistence:** Hook handling shares the lifecycle lock with launch persistence, so an early
+  hook can't be overwritten by the launch-known ID. Live runtime snapshots and SQLite are
+  updated together, and `agent-session-changed` refreshes saved agents in the frontend. Focus
+  and notification preferences never suppress ID capture. Running-agent edits preserve the
+  provider-owned ID rather than restoring a stale dialog value.
+- **Late events:** Ignore invalid UUIDs, unknown/exited app sessions, and IDs from a mismatched
+  provider. Completion events cannot change conversation identity (D65); only transcript-backed
+  lifecycle events can do so, including an explicit resume of an earlier conversation.
+- **Scope:** Session tracking only; no agent messaging protocol or terminal-output parsing.
+- **Supersedes:** D21/D27's manual-only Codex capture limitation and D20's launch-only tracking.
+
+
+### D65. Completion notifications cannot select a resumable conversation
+- **Observed failure:** Windows Codex 0.166.0 reported an unsaved internal run's UUID through
+  inherited notification configuration. The organizer saved it over the real conversation ID;
+  Resume then failed with "No saved session found". The bad UUID was present in Codex run logs
+  but absent from saved threads and transcripts. The main conversation had its own saved UUID.
+- **Decision:** Only a `SessionStart` payload with a valid UUID and nonempty `transcript_path`
+  can change the saved identity. Ignore lifecycle payloads without a transcript. Completion
+  notifications never choose an ID, including on a fresh agent with no known conversation.
+  When a main ID is known, discard completion events for any other ID entirely.
+- **Trust:** Codex automatic tracking requires reviewing/trusting the organizer hook in `/hooks`.
+  Notifications remain useful for attention, but are not evidence of a resumable conversation.
+  Claude keeps its assigned launch ID until a transcript-backed lifecycle event reports a change.
+- **Regression coverage:** An internal event after a valid root session, an internal lifecycle
+  payload with no transcript, and a notification received before any root ID must all leave
+  saved/runtime conversation identity unchanged. Explicit `/clear` and resume events still update it.
+- **Supersedes:** D64's original notification-based ID fallback and retired-ID tracking.

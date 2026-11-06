@@ -93,6 +93,20 @@ Once the window opens:
 If a provider cannot be found, set its executable path in **Settings**. An app
 launched from the desktop may have a different `PATH` from your terminal.
 
+### Resuming conversations
+
+Claude sessions receive an ID at launch. Both Claude and Codex report conversation
+changes through a `SessionStart` hook, so `/clear`, interactive resume, and forks
+can update the saved ID used by **Resume**. Codex emits this event on the first
+prompt of the new conversation, rather than when `/clear` resets the terminal.
+
+For Codex, open `/hooks` in its terminal and review and trust the organizer's
+`SessionStart` hook, then send a prompt. Turn-completion notifications can also come
+from unsaved internal runs, so they are not used to choose a Resume ID. Exiting after
+`/clear` before the next conversation reports an ID leaves the previous conversation saved. Hooks disabled by CLI options or policy
+cannot report changes. You can enter a conversation UUID in **Edit agent → Session ID**
+while the agent is stopped. Running agents update this field automatically.
+
 ## Build a release
 
 Build Windows releases on Windows and Linux releases on Linux using the prerequisites

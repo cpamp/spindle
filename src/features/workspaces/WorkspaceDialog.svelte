@@ -36,7 +36,8 @@
   const stale = $derived(repo?.worktrees.filter((w) => w.missing && !w.main && !w.locked) ?? []);
   const noGit = $derived(repo ? undefined : checking ? "Checking repository…" : "Not a Git repository");
   const choices = $derived<Choice<FolderKind>[]>([
-    { id: "worktree", label: "New worktree", icon: "M6 3v12M6 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6zM18 9a3 3 0 1 0 0-6 3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9", title: noGit ?? "Create a Git worktree", disabled: !repo },
+    // The default stays enabled during the check: the dialog focuses the first enabled tile as it opens.
+    { id: "worktree", label: "New worktree", icon: "M6 3v12M6 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6zM18 9a3 3 0 1 0 0-6 3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9", title: noGit ?? "Create a Git worktree", disabled: !repo && !checking },
     { id: "import", label: "Import worktree", icon: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3", title: noGit ?? "Import an existing Git worktree", disabled: !repo },
     { id: "plain", label: "Existing folder", icon: "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z", title: "Use an existing folder" },
     { id: "main", label: "Project root", icon: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10", title: hasRoot ? "Already added" : project?.rootPath, disabled: hasRoot },

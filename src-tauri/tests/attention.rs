@@ -26,6 +26,7 @@ const CLAUDE_STOP: &str = r#"{"session_id":"s","hook_event_name":"Stop","stop_ho
 struct Recorder {
     notifications: Mutex<Vec<Notification>>,
     workspaces_changed: Mutex<Vec<String>>,
+    session_changes: Mutex<usize>,
 }
 
 struct Events(Arc<Recorder>);
@@ -33,6 +34,9 @@ impl SessionEvents for Events {
     fn sessions_changed(&self, _: Vec<SessionInfo>) {}
     fn notify(&self, notification: Notification) {
         self.0.notifications.lock().unwrap().push(notification);
+    }
+    fn agent_session_changed(&self) {
+        *self.0.session_changes.lock().unwrap() += 1;
     }
     fn workspace_changed(&self, workspace_id: String) {
         self.0.workspaces_changed.lock().unwrap().push(workspace_id);
@@ -164,7 +168,7 @@ impl Env {
             command.arg(payload);
         }
         let mut child = command.spawn().unwrap();
-        if provider == "claude" {
+        if provider != "codex" {
             child
                 .stdin
                 .take()
@@ -514,6 +518,14 @@ fn provider_hooks_are_injected_before_other_arguments() {
         vec![
             "-c".to_string(),
             format!("notify=['{HELPER}','attention-hook','codex']"),
+            "-c".into(),
+            format!(
+                "hooks.SessionStart=[{{hooks=[{{type='command',command='{} attention-hook codex-session',timeout=10}}]}}]",
+                std::path::Path::new(HELPER)
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+            ),
             "--no-daemon".into(),
             "resume".into(),
             id,
@@ -521,4 +533,266 @@ fn provider_hooks_are_injected_before_other_arguments() {
             "m".into(),
         ]
     );
+}
+
+/// Real PTY + hook-helper IPC + SQLite, without requiring provider accounts or model calls.
+#[test]
+fn conversation_changes_persist_and_resume_the_latest_id_for_both_providers() {
+    for (provider, hook_provider) in [
+        (ProviderId::ClaudeCode, "claude"),
+        (ProviderId::Codex, "codex-session"),
+    ] {
+        let env = Env::new();
+        let executable = env.dir.join(if cfg!(windows) {
+            "standin.cmd"
+        } else {
+            "standin"
+        });
+        if cfg!(windows) {
+            std::fs::write(
+                &executable,
+                "@echo off\r\npowershell.exe -NoProfile -Command Start-Sleep 60\r\n",
+            )
+            .unwrap();
+        } else {
+            std::fs::write(&executable, "#!/bin/sh\nsleep 60\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+                    .unwrap();
+            }
+        }
+        let mut settings = env.manager.settings().unwrap();
+        settings.provider_paths.claude_code = Some(executable.to_string_lossy().into_owned());
+        settings.provider_paths.codex = Some(executable.to_string_lossy().into_owned());
+        // Session tracking is independent of notification preferences.
+        settings.notifications.enabled = false;
+        env.manager.set_settings(settings).unwrap();
+        let make_agent = || {
+            env.manager
+                .create_agent(NewAgent {
+                    name: "Tracked".into(),
+                    provider,
+                    workspace_id: env.workspace_id.clone(),
+                    executable: None,
+                    extra_args: vec![],
+                    env_overrides: BTreeMap::new(),
+                })
+                .unwrap()
+        };
+        let agent = make_agent();
+        let other = make_agent();
+        env.manager.set_focus(true, Some(agent.id.clone()));
+        let session = env.manager.start_agent(&agent.id, StartMode::New).unwrap();
+        let other_session = env.manager.start_agent(&other.id, StartMode::New).unwrap();
+        let first = uuid::Uuid::new_v4().to_string();
+        let cleared = uuid::Uuid::new_v4().to_string();
+        let payload = |id: &str, source: &str| {
+            serde_json::json!({
+                "hook_event_name": "SessionStart", "session_id": id, "source": source, "transcript_path":"/saved/conversation.jsonl",
+            })
+            .to_string()
+        };
+        let wait_id = |id: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if env.session(session.id).provider_session_id.as_deref() == Some(id) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "conversation ID never updated");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let store = Store::open(&env.dir.join("agent-organizer.sqlite3")).unwrap();
+            assert_eq!(
+                store
+                    .agent(&agent.id)
+                    .unwrap()
+                    .unwrap()
+                    .last_provider_session_id
+                    .as_deref(),
+                Some(id)
+            );
+        };
+        env.hook(session.id, hook_provider, &payload(&first, "startup"));
+        wait_id(&first);
+        env.hook(session.id, hook_provider, &payload(&cleared, "clear"));
+        wait_id(&cleared);
+        assert_eq!(env.session(session.id).attention, None);
+        assert_eq!(
+            env.session(other_session.id).provider_session_id,
+            other_session.provider_session_id
+        );
+        assert!(env.notifications().is_empty());
+        assert_eq!(*env.recorder.session_changes.lock().unwrap(), 2);
+        // Saving a dialog opened before the clear must not restore its old ID.
+        let saved = env
+            .manager
+            .update_agent(
+                &agent.id,
+                AgentUpdate {
+                    name: agent.name.clone(),
+                    executable: agent.executable.clone(),
+                    extra_args: agent.extra_args.clone(),
+                    env_overrides: agent.env_overrides.clone(),
+                    last_provider_session_id: Some(first.clone()),
+                    notifications_enabled: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            saved.last_provider_session_id.as_deref(),
+            Some(cleared.as_str())
+        );
+
+        // Late completion of the old conversation must not restore its ID.
+        let completion = if provider == ProviderId::Codex {
+            serde_json::json!({"type":"agent-turn-complete","thread-id":first})
+        } else {
+            serde_json::json!({"hook_event_name":"Stop","session_id":first})
+        }
+        .to_string();
+        env.hook(
+            session.id,
+            if provider == ProviderId::Codex {
+                "codex"
+            } else {
+                "claude"
+            },
+            &completion,
+        );
+        env.hook(session.id, hook_provider, &payload("bad-id", "clear"));
+        env.hook(session.id + 1000, hook_provider, &payload(&first, "clear"));
+        env.settle();
+        wait_id(&cleared);
+
+        // An explicit interactive resume may legitimately return to a retired conversation.
+        env.hook(session.id, hook_provider, &payload(&first, "resume"));
+        wait_id(&first);
+        env.hook(session.id, hook_provider, &payload(&cleared, "clear"));
+        wait_id(&cleared);
+        env.manager.stop(session.id).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while env.session(session.id).status == agent_organizer_lib::domain::SessionStatus::Stopping
+        {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Exited sessions cannot overwrite the saved conversation.
+        env.hook(session.id, hook_provider, &payload(&first, "clear"));
+        env.settle();
+        wait_id(&cleared);
+        let resumed = env
+            .manager
+            .start_agent(&agent.id, StartMode::Resume)
+            .unwrap();
+        assert_eq!(
+            resumed.provider_session_id.as_deref(),
+            Some(cleared.as_str())
+        );
+        assert!(resumed.args.windows(2).any(|a| a[0]
+            == if provider == ProviderId::Codex {
+                "resume"
+            } else {
+                "--resume"
+            }
+            && a[1] == cleared));
+        // A delayed event from the replaced process must not touch the new run.
+        env.hook(session.id, hook_provider, &payload(&first, "clear"));
+        env.settle();
+        assert_eq!(
+            env.session(resumed.id).provider_session_id.as_deref(),
+            Some(cleared.as_str())
+        );
+
+        // Regression: an unsaved internal/background run must not replace the main ID.
+        if provider == ProviderId::Codex {
+            let next = uuid::Uuid::new_v4().to_string();
+            // Unknown identity: notify alone cannot prove the session is resumable.
+            env.hook(
+                other_session.id,
+                "codex",
+                &serde_json::json!({"type":"agent-turn-complete", "thread-id":next}).to_string(),
+            );
+            env.hook(resumed.id, "codex-session", &serde_json::json!({
+                "hook_event_name":"SessionStart", "session_id":next, "source":"startup", "transcript_path":null,
+            }).to_string());
+            env.hook(
+                resumed.id,
+                "codex",
+                &serde_json::json!({"type":"agent-turn-complete", "thread-id":next}).to_string(),
+            );
+            env.settle();
+            assert_eq!(env.session(other_session.id).provider_session_id, None);
+            assert_eq!(
+                env.session(resumed.id).provider_session_id.as_deref(),
+                Some(cleared.as_str())
+            );
+            assert_eq!(
+                env.manager
+                    .tree()
+                    .unwrap()
+                    .agents
+                    .iter()
+                    .find(|a| a.id == agent.id)
+                    .unwrap()
+                    .last_provider_session_id
+                    .as_deref(),
+                Some(cleared.as_str())
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lifecycle_hook_emitted_during_spawn_survives_launch_id_persistence() {
+    use std::os::unix::fs::PermissionsExt;
+    for (provider, helper_provider) in [
+        (ProviderId::ClaudeCode, "claude"),
+        (ProviderId::Codex, "codex-session"),
+    ] {
+        let env = Env::new();
+        let executable = env.dir.join("early-hook");
+        let conversation = uuid::Uuid::new_v4().to_string();
+        let payload = serde_json::json!({"hook_event_name":"SessionStart", "source":"startup", "session_id":conversation, "transcript_path":"/saved/conversation.jsonl"}).to_string();
+        std::fs::write(&executable, format!("#!/bin/sh\nprintf '%s' '{payload}' | '{HELPER}' attention-hook {helper_provider}\nsleep 60\n")).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut settings = env.manager.settings().unwrap();
+        settings.provider_paths.claude_code = Some(executable.to_string_lossy().into_owned());
+        settings.provider_paths.codex = Some(executable.to_string_lossy().into_owned());
+        env.manager.set_settings(settings).unwrap();
+        let agent = env
+            .manager
+            .create_agent(NewAgent {
+                name: "Early hook".into(),
+                provider,
+                workspace_id: env.workspace_id.clone(),
+                executable: None,
+                extra_args: vec![],
+                env_overrides: BTreeMap::new(),
+            })
+            .unwrap();
+        let session = env.manager.start_agent(&agent.id, StartMode::New).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let saved = env
+                .manager
+                .tree()
+                .unwrap()
+                .agents
+                .into_iter()
+                .find(|a| a.id == agent.id)
+                .unwrap();
+            if saved.last_provider_session_id.as_deref() == Some(conversation.as_str()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "early hook ID was lost");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            env.session(session.id).provider_session_id.as_deref(),
+            Some(conversation.as_str())
+        );
+    }
 }

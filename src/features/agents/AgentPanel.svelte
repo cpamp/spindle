@@ -10,7 +10,25 @@
   import { start, stop } from "./actions";
   import { startOptions } from "./start";
 
-  let { agent, focused = true, onClose }: { agent: Agent; focused?: boolean; onClose?: () => void } = $props();
+  let {
+    agent,
+    focused = true,
+    dockable = false,
+    locked = false,
+    lockable = false,
+    onToggleLock,
+    onClose,
+  }: {
+    agent: Agent;
+    focused?: boolean;
+    dockable?: boolean;
+    locked?: boolean;
+    /** False on the last unlocked pane, which has to stay unlocked. */
+    lockable?: boolean;
+    /** Absent where locks don't apply: a lone pane, and the Git tab. */
+    onToggleLock?: () => void;
+    onClose?: () => void;
+  } = $props();
 
   const session = $derived(sessionStore.forAgent(agent.id));
   const live = $derived(session ? isLive(session) : false);
@@ -20,7 +38,9 @@
 </script>
 
 <section class="panel" aria-label="Agent {agent.name}">
-  <header>
+  <!-- `PaneGrid` handles the drag and menu: only it knows the pane, and the Git tab's panel has neither. -->
+  <header class:dockable data-dock-handle={dockable ? "" : undefined}>
+    {#if dockable}<span class="grip" title="Drag to dock this pane" aria-hidden="true">⠿</span>{/if}
     <span class="dot {dotState(session)}" aria-hidden="true"></span>
     <strong>{agent.name}</strong>
     <span class="meta" title={workspace?.path}>
@@ -43,6 +63,22 @@
       <button title="Review this workspace's changes" onclick={() => ui.openReview(reviewed)}>Review</button>
     {/if}
     <button onclick={() => ui.open({ kind: "agent", workspaceId: agent.workspaceId, agent })}>Edit</button>
+    {#if onToggleLock}
+      <button
+        class="lock"
+        class:locked
+        disabled={!locked && !lockable}
+        title={locked ? "Unlock: let selected agents replace this one" : lockable ? "Lock: keep this agent when another is selected" : "One pane has to stay unlocked to show selected agents"}
+        aria-label={locked ? "Unlock pane" : "Lock pane"}
+        aria-pressed={locked}
+        onclick={onToggleLock}
+      >
+        <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+          <rect x="3.5" y="7" width="9" height="6.5" rx="1" />
+          <path d={locked ? "M5.5 7V5a2.5 2.5 0 0 1 5 0v2" : "M5.5 7V5a2.5 2.5 0 0 1 4.8-1"} />
+        </svg>
+      </button>
+    {/if}
     {#if onClose}
       <button class="close" title="Close pane (the agent keeps running)" aria-label="Close pane" onclick={onClose}>×</button>
     {/if}
@@ -74,6 +110,7 @@
     min-height: 0;
   }
   header {
+    position: relative;
     display: flex;
     flex: none;
     align-items: center;
@@ -83,6 +120,24 @@
     padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
     background: var(--panel);
     border-bottom: 1px solid var(--border);
+  }
+  header.dockable {
+    cursor: grab;
+    user-select: none;
+  }
+  /* In the header's left padding, so showing it moves nothing. */
+  .grip {
+    position: absolute;
+    top: 50%;
+    left: 1px;
+    font-size: 10px;
+    line-height: 1;
+    color: var(--muted);
+    visibility: hidden;
+    transform: translateY(-50%);
+  }
+  header:hover .grip {
+    visibility: visible;
   }
   header button {
     flex: none;
@@ -106,6 +161,27 @@
     flex: none;
     gap: var(--space-2);
     margin-left: auto;
+  }
+  .lock {
+    display: grid;
+    place-items: center;
+    width: 22px;
+    padding: 0;
+    color: var(--muted);
+    background: none;
+    border-color: transparent;
+  }
+  .lock svg {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4;
+    stroke-linecap: round;
+  }
+  .lock.locked {
+    color: var(--accent);
+  }
+  .lock.locked svg rect {
+    fill: currentColor;
   }
   .close {
     width: 22px;

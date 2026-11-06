@@ -41,8 +41,8 @@ src/
   features/git/       Git tab (sidebar, review view), Changes pane, patch parser and view rules (pure, tested),
                       highlighted diff (CodeMirror, its own chunk), removal and prune dialogs
   features/agents/    agent panel (Resume / New session / Stop), agent dialog, start options
-  features/settings/  settings dialog (provider paths, worktrees, theme, terminal font, attention)
-  features/layout/    split-view model of agent panes (pure, tested), pane grid, toolbar
+  features/settings/  Settings tab (provider paths, worktrees, theme, terminal font, attention)
+  features/layout/    split tree and docking rules for agent panes (pure, tested), pane grid, drag controller
   features/shortcuts/ shortcut matcher (pure, tested) and the shortcut list dialog
   features/sessions/  argument parsing and status formatting
   components/         generic UI (form dialog, context menu, quit dialog), mode strip, status bar
@@ -155,7 +155,9 @@ SessionManager
 - **Start / resume.** `start_agent(id, new|resume)` reads the agent, its workspace (folder must
   exist), and provider paths from settings. It calls `Provider::new_session` or `resume_session`,
   spawns, and then saves the session ID the spawn reported: Claude's assigned UUID, the resumed ID,
-  or none for a new Codex session. Each provider's `SessionIdSupport` (assigned / manual /
+  or none initially for a new Codex session. Lifecycle hooks update the runtime and saved
+  conversation ID, including `/clear`, interactive resume and forks. Only transcript-backed
+  lifecycle events can replace an ID; Codex notify can also describe unsaved internal runs. Each provider's `SessionIdSupport` (assigned / reported / manual /
   unsupported) is exposed through `list_providers`. The UI uses it to offer Resume and to explain
   when it can't.
 - **Settings** are JSON sections (`provider_paths`, `terminal`) with per-field defaults. The
@@ -231,9 +233,10 @@ PTY output → BEL detector, unfocused byte count; 1 s ticker → quiet ──�
 ## Split view, keyboard and errors (Phase 6)
 
 ```
-ui.layout = { arrangement: columns|rows|grid, panes: [{id, agentId|null}…1–4], focused, lastSplit }
-   │  persisted to localStorage "pane-layout" on every change (decisions D41)
-   ├─ PaneGrid: one AgentPanel per pane, keyed by pane.id → TerminalView(sessionId, active)
+ui.layout = { root: split tree, panes: [{id, agentId|null}…1–4], focused, lastSplit }
+   │  persisted to localStorage "pane-layout" on every change (decisions D41, D62)
+   ├─ PaneGrid: one AgentPanel per pane, keyed by pane.id and positioned from measure(root) → TerminalView(sessionId, active)
+   ├─ dockDrag (header or sidebar row) → dropTargetAt → dropPreview, then ui.dock → applyDrop
    ├─ ui.selectedAgentId = panes[focused].agentId → set_attention_focus, sidebar highlight (the Git tab uses its docked agent instead)
    └─ window keydown (capture) → matchShortcut → select / cycle / arrange / open dialog (D42)
 ```
@@ -242,8 +245,12 @@ ui.layout = { arrangement: columns|rows|grid, panes: [{id, agentId|null}…1–4
   four flooding panes each have their own 1 MiB ack window. Only the focused pane's terminal takes
   keyboard focus. An agent is shown in at most one pane, so one view owns a PTY's size. Hidden agents
   still cost the UI nothing.
+- **Docking (D62).** `layout.ts` owns the tree and `dock.ts` decides what a pointer position means and
+  what a drop does; both are pure. Panes render as a flat list positioned from the tree, and `panes`
+  never reorders, so docking or resizing changes a terminal's size but never re-attaches it. A divider
+  drag shows a guide and applies on release, so a PTY isn't resized on every frame.
 - **Selection.** `ui.select(agent)` focuses the pane that already shows the agent, or replaces the
-  focused pane's agent. Clicking or tabbing into a pane focuses it. A clicked workspace stays selected
+  agent in `selectionTarget(layout)`: the focused pane, or the last used unlocked one if it's locked (D63). Clicking or tabbing into a pane focuses it. A clicked workspace stays selected
   until an agent or pane is focused again.
 - **Errors.** Command failures → `ui.error` → one error bar. Terminal I/O failures show in the pane's
   terminal. Unhandled promise rejections are caught by a window handler. Startup failures in Rust

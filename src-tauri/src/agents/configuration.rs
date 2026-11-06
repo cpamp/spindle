@@ -142,7 +142,11 @@ impl SessionManager {
         check_env(&update.env_overrides)?;
         agent.extra_args = update.extra_args;
         agent.env_overrides = update.env_overrides;
-        agent.last_provider_session_id = session_id;
+        // An edit dialog can predate a /clear hook. While live, the provider owns this ID;
+        // saving unrelated configuration must not restore the dialog's stale value.
+        if !self.sessions_of(&HashSet::from([id])).iter().any(is_live) {
+            agent.last_provider_session_id = session_id;
+        }
         agent.notifications_enabled = update.notifications_enabled;
         self.inner.store.update_agent(&agent)?;
         for entry in lock(&self.inner.sessions).values() {
