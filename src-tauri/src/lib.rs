@@ -172,6 +172,7 @@ pub fn run() {
             commands::projects::create_workspace,
             commands::projects::update_workspace,
             commands::projects::delete_workspace,
+            commands::projects::open_workspace_folder,
             commands::sessions::list_sessions,
             commands::sessions::attach_session,
             commands::sessions::detach_session,

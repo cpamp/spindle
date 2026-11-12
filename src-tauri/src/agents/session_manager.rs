@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::providers::{HookCommand, LaunchRequest, ProviderError, ProviderRegistry};
 use crate::domain::{
-    AttentionReason, ProviderId, ProviderInfo, SessionId, SessionInfo, SessionStatus,
+    AttentionReason, ProviderId, ProviderInfo, SessionId, SessionInfo, SessionStatus, Usage,
 };
 use crate::notifications::activity::ActivityTracker;
 use crate::notifications::bell::BellDetector;
@@ -137,6 +137,8 @@ pub(super) struct Entry {
     attention: Arc<Mutex<Tracker>>,
     /// Working/idle (D66). Shared with the output observer like `attention`.
     activity: Arc<Mutex<ActivityTracker>>,
+    /// From Claude Code's status line; replaced wholesale by each report.
+    usage: Mutex<Option<Usage>>,
     term: TerminalSession,
 }
 
@@ -351,6 +353,7 @@ impl SessionManager {
             status: SessionStatus::Running,
             attention: None,
             activity: None,
+            usage: None,
             started_at_ms: now_ms(),
         };
         let entry = Arc::new(Entry {
@@ -361,6 +364,7 @@ impl SessionManager {
             stop_requested,
             attention,
             activity,
+            usage: Mutex::new(None),
             term,
         });
         let info = entry.snapshot();
@@ -599,6 +603,14 @@ impl Inner {
                 }
             }
         }
+        if let Some(usage) = hook.event.usage {
+            // The status line re-runs on every message; publish only what changed.
+            let changed = lock(&entry.usage).replace(usage) != Some(usage);
+            if changed {
+                self.publish();
+            }
+            return;
+        }
         let activity_changed = {
             let mut activity = lock(&entry.activity);
             let started = hook.event.turn_started && activity.turn_started(Instant::now());
@@ -711,6 +723,9 @@ impl Entry {
                 .flatten(),
             activity: (status == SessionStatus::Running)
                 .then(|| lock(&self.activity).current())
+                .flatten(),
+            usage: (status == SessionStatus::Running)
+                .then(|| *lock(&self.usage))
                 .flatten(),
             ..self.info.clone()
         }

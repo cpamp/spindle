@@ -6,6 +6,7 @@ pub mod attention;
 pub mod bell;
 pub mod events;
 pub mod hook;
+pub mod status_line;
 pub mod toast;
 
 pub use attention::{Attention, Raised, Tracker};

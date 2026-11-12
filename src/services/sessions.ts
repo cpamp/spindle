@@ -20,6 +20,15 @@ export interface Attention {
 
 export type Activity = "working" | "idle";
 
+/** Context and plan usage from Claude Code's status line; any field can be missing. */
+export interface Usage {
+  contextUsed: number | null;
+  contextSize: number | null;
+  contextPercent: number | null;
+  fiveHourPercent: number | null;
+  sevenDayPercent: number | null;
+}
+
 export interface SessionInfo {
   id: number;
   title: string;
@@ -35,6 +44,8 @@ export interface SessionInfo {
   attention: Attention | null;
   /** Whether a running agent is busy with a turn; null until there's evidence either way (D66). */
   activity: Activity | null;
+  /** Last reported usage while running; only Claude Code reports it. */
+  usage: Usage | null;
   startedAtMs: number;
 }
 

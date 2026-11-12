@@ -344,6 +344,20 @@ impl SessionManager {
         Ok(workspace)
     }
 
+    /// Shows the workspace's folder in the OS file browser.
+    pub fn open_workspace_folder(&self, id: &str) -> Result<(), SessionError> {
+        let workspace = self.workspace(id)?;
+        let path = Path::new(&workspace.path);
+        if !path.is_dir() {
+            return Err(invalid(&format!(
+                "The folder {} no longer exists.",
+                workspace.path
+            )));
+        }
+        crate::platform::files::open_in_file_browser(path)
+            .map_err(|e| invalid(&format!("Couldn't open the file browser: {e}")))
+    }
+
     /// Forgets the workspace and its agents; the folder stays. Refused while its agents run.
     pub fn delete_workspace(&self, id: &str) -> Result<(), SessionError> {
         let _lifecycle = lock(&self.inner.lifecycle);

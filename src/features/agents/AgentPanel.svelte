@@ -7,6 +7,7 @@
   import { ui } from "../../state/ui.svelte";
   import TerminalView from "../../terminal/TerminalView.svelte";
   import { attentionLabel, dotState, statusLabel } from "../sessions/status";
+  import { level, percent, tokens } from "../sessions/usage";
   import { start, stop } from "./actions";
   import { startOptions } from "./start";
 
@@ -35,6 +36,9 @@
   const workspace = $derived(treeStore.tree.workspaces.find((w) => w.id === agent.workspaceId));
   const options = $derived(startOptions(agent, treeStore.provider(agent.provider), workspace, live));
   const attention = $derived(live ? (session?.attention ?? null) : null);
+  /** Only Claude Code reports usage; the footer waits with dashes until its first report. */
+  const showUsage = $derived(live && session?.provider === "claude_code");
+  const usage = $derived(session?.usage ?? null);
 </script>
 
 <section class="panel" aria-label="Agent {agent.name}">
@@ -87,9 +91,13 @@
   {#if options.note}<p class="note" class:warn={workspace?.missing}>{options.note}</p>{/if}
   <div class="body">
     {#if session}
-      {#key session.id}
-        <TerminalView sessionId={session.id} active={focused && live} />
-      {/key}
+      <!-- Isolated: xterm.js stacks its layers up to z-index 11, which would cover the overlay.
+           Inert once stopped, so the dimmed terminal can't take clicks or focus. -->
+      <div class="terminal" inert={!live}>
+        {#key session.id}
+          <TerminalView sessionId={session.id} active={focused && live} />
+        {/key}
+      </div>
     {/if}
     {#if !live}
       <!-- Over the last session's terminal, dimmed so its final output still shows through. -->
@@ -110,6 +118,31 @@
       </div>
     {/if}
   </div>
+  {#if showUsage}
+    {@const context = usage?.contextPercent ?? null}
+    <footer>
+      <span class="usage {level(context)}" title="Context window: input tokens in use (including cache) out of the model's window">
+        <span class="key">Context</span>
+        {#if usage?.contextUsed != null && usage.contextSize != null}
+          {tokens(usage.contextUsed)} / {tokens(usage.contextSize)}{#if context !== null}&nbsp;({percent(context)}){/if}
+        {:else if context !== null}
+          {percent(context)}
+        {:else}
+          —
+        {/if}
+      </span>
+      {#if usage?.fiveHourPercent != null}
+        <span class="usage {level(usage.fiveHourPercent)}" title="Plan usage in the rolling 5-hour window">
+          <span class="key">5h</span> {percent(usage.fiveHourPercent)}
+        </span>
+      {/if}
+      {#if usage?.sevenDayPercent != null}
+        <span class="usage {level(usage.sevenDayPercent)}" title="Plan usage this week">
+          <span class="key">Week</span> {percent(usage.sevenDayPercent)}
+        </span>
+      {/if}
+    </footer>
+  {/if}
 </section>
 
 <style>
@@ -217,9 +250,40 @@
     flex: 1;
     min-height: 0;
   }
+  footer {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-4);
+    min-height: 22px;
+    padding: 2px var(--space-3);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+  }
+  .usage {
+    white-space: nowrap;
+  }
+  .usage .key {
+    color: var(--muted);
+  }
+  .usage.warn {
+    color: var(--warn);
+  }
+  .usage.critical {
+    color: var(--danger);
+  }
+  .terminal {
+    height: 100%;
+    isolation: isolate;
+  }
   .launch {
     position: absolute;
     inset: 0;
+    z-index: 1;
     display: flex;
     flex-direction: column;
     align-items: center;

@@ -98,6 +98,22 @@ pub struct Attention {
     pub since_ms: u64,
 }
 
+/// Context and plan usage a provider reports about a running session (Claude Code's status line).
+/// Every field can be absent: Claude Code fills them in after the first API response, and plan
+/// limits only exist for subscription accounts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Usage {
+    /// Input tokens (including cache reads and writes) in the context window.
+    pub context_used: Option<u64>,
+    pub context_size: Option<u64>,
+    pub context_percent: Option<f64>,
+    /// Share of the rolling 5-hour plan limit used, 0–100.
+    pub five_hour_percent: Option<f64>,
+    /// Share of the weekly plan limit used, 0–100.
+    pub seven_day_percent: Option<f64>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
@@ -116,6 +132,8 @@ pub struct SessionInfo {
     pub attention: Option<Attention>,
     /// Whether a running agent is busy with a turn; `None` until there's evidence either way.
     pub activity: Option<Activity>,
+    /// Last reported context and plan usage, while running.
+    pub usage: Option<Usage>,
     pub started_at_ms: u64,
 }
 

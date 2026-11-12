@@ -59,3 +59,4 @@ export const createWorkspace = (request: NewWorkspace) => invoke<Workspace>("cre
 export const updateWorkspace = (id: string, update: WorkspaceUpdate) =>
   invoke<Workspace>("update_workspace", { id, update });
 export const deleteWorkspace = (id: string) => invoke<void>("delete_workspace", { id });
+export const openWorkspaceFolder = (id: string) => invoke<void>("open_workspace_folder", { id });

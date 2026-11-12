@@ -67,6 +67,13 @@ pub async fn update_workspace(
     manager.update_workspace(&id, update).map_err(user_error)
 }
 #[tauri::command]
+pub async fn open_workspace_folder(
+    manager: State<'_, SessionManager>,
+    id: String,
+) -> CommandResult<()> {
+    manager.open_workspace_folder(&id).map_err(user_error)
+}
+#[tauri::command]
 pub async fn delete_workspace(manager: State<'_, SessionManager>, id: String) -> CommandResult<()> {
     manager.delete_workspace(&id).map_err(user_error)
 }

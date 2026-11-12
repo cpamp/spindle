@@ -1,6 +1,7 @@
 <script lang="ts">
   // Project → (Feature) → Workspace → Agent. Right-click (or the ⋯ button) opens a node's menu.
   import { sessionStore } from "../../state/sessions.svelte";
+  import { openWorkspaceFolder } from "../../services/projects";
   import { treeStore } from "../../state/tree.svelte";
   import { ui, type MenuItem } from "../../state/ui.svelte";
   import { start, stop } from "../agents/actions";
@@ -81,6 +82,12 @@
     return [
       { label: "New agent…", action: () => ui.open({ kind: "agent", workspaceId: workspace.id }) },
       { label: "Review changes", action: () => ui.openReview(workspace) },
+      {
+        label: "Open folder",
+        disabled: workspace.missing,
+        title: workspace.missing ? `${workspace.path} no longer exists` : workspace.path,
+        action: () => ui.run(() => openWorkspaceFolder(workspace.id)),
+      },
       "separator",
       { label: "Rename…", action: () => ui.open({ kind: "rename", target: { kind: "workspace", workspace } }) },
       {

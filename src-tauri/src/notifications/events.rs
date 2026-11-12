@@ -3,13 +3,13 @@
 use serde::{Deserialize, Serialize};
 
 pub use crate::domain::{AttentionReason, Strength};
-use crate::domain::{ProviderId, SessionId};
+use crate::domain::{ProviderId, SessionId, Usage};
 
 /// Longest provider message kept for display.
 const MESSAGE_MAX_CHARS: usize = 200;
 
 /// What the hook helper sends to the app: one JSON object per connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HookMessage {
     pub session: SessionId,
     pub provider: ProviderId,
@@ -18,7 +18,7 @@ pub struct HookMessage {
 }
 
 /// Provider lifecycle and attention data. Lifecycle events do not raise attention.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HookEvent {
     pub reason: Option<AttentionReason>,
     pub message: Option<String>,
@@ -27,6 +27,9 @@ pub struct HookEvent {
     /// The user submitted a prompt: a turn begins (D66).
     #[serde(default)]
     pub turn_started: bool,
+    /// Context and plan usage from Claude Code's status line.
+    #[serde(default)]
+    pub usage: Option<Usage>,
 }
 
 fn conversation_id(value: Option<&str>) -> Option<String> {
@@ -53,6 +56,7 @@ pub fn parse_session_start(input: &[u8]) -> Option<HookEvent> {
         provider_session_id: Some(conversation_id(value.get("session_id")?.as_str())?),
         session_start: true,
         turn_started: false,
+        usage: None,
     })
 }
 
@@ -71,6 +75,7 @@ pub fn parse_claude(input: &[u8]) -> Option<HookEvent> {
                 provider_session_id: conversation_id(field("session_id")),
                 session_start: false,
                 turn_started: true,
+                usage: None,
             });
         }
         _ => {}
@@ -97,6 +102,54 @@ pub fn parse_claude(input: &[u8]) -> Option<HookEvent> {
         provider_session_id: conversation_id(field("session_id")),
         session_start: false,
         turn_started: false,
+        usage: None,
+    })
+}
+
+/// Claude Code status-line input (stdin JSON): context window and plan rate limits.
+pub fn parse_claude_status(input: &[u8]) -> Option<HookEvent> {
+    let value: serde_json::Value = serde_json::from_slice(input).ok()?;
+    let context = value.get("context_window");
+    let number = |v: Option<&serde_json::Value>, path: &[&str]| {
+        path.iter()
+            .try_fold(v?, |v, key| v.get(key))
+            .and_then(serde_json::Value::as_f64)
+    };
+    // Same input-only formula as Claude Code's own `used_percentage`.
+    let current = context
+        .and_then(|c| c.get("current_usage"))
+        .filter(|c| !c.is_null());
+    let used = current
+        .map(|c| {
+            [
+                "input_tokens",
+                "cache_creation_input_tokens",
+                "cache_read_input_tokens",
+            ]
+            .iter()
+            .filter_map(|k| c.get(k).and_then(serde_json::Value::as_u64))
+            .sum::<u64>()
+        })
+        .or_else(|| number(context, &["total_input_tokens"]).map(|n| n as u64));
+    let size = number(context, &["context_window_size"]).map(|n| n as u64);
+    let percent = number(context, &["used_percentage"]).or_else(|| match (used, size) {
+        (Some(u), Some(s)) if s > 0 => Some(u as f64 * 100.0 / s as f64),
+        _ => None,
+    });
+    let limits = value.get("rate_limits");
+    Some(HookEvent {
+        reason: None,
+        message: None,
+        provider_session_id: None,
+        session_start: false,
+        turn_started: false,
+        usage: Some(Usage {
+            context_used: used,
+            context_size: size,
+            context_percent: percent,
+            five_hour_percent: number(limits, &["five_hour", "used_percentage"]),
+            seven_day_percent: number(limits, &["seven_day", "used_percentage"]),
+        }),
     })
 }
 
@@ -112,6 +165,7 @@ pub fn parse_codex(arg: &str) -> Option<HookEvent> {
             ),
             session_start: false,
             turn_started: false,
+            usage: None,
         }),
         _ => None,
     }
@@ -165,6 +219,7 @@ mod tests {
                 provider_session_id: Some("740c6599-dbd4-49c1-8237-dded5151da9e".into()),
                 session_start: false,
                 turn_started: false,
+                usage: None,
             })
         );
     }
@@ -179,6 +234,7 @@ mod tests {
                 provider_session_id: None,
                 session_start: false,
                 turn_started: false,
+                usage: None,
             })
         );
     }
@@ -219,6 +275,7 @@ mod tests {
                 provider_session_id: Some("740c6599-dbd4-49c1-8237-dded5151da9e".into()),
                 session_start: false,
                 turn_started: true,
+                usage: None,
             })
         );
     }
@@ -260,6 +317,7 @@ mod tests {
                 provider_session_id: Some("01a192b3-7771-79a2-9c00-a853b37b7a96".into()),
                 session_start: false,
                 turn_started: false,
+                usage: None,
             })
         );
         assert_eq!(parse_codex(r#"{"type":"approval-requested"}"#), None);
@@ -323,13 +381,67 @@ mod tests {
                 provider_session_id: None,
                 session_start: false,
                 turn_started: false,
+                usage: None,
             },
         };
         let json = serde_json::to_string(&message).unwrap();
         assert_eq!(
             json,
-            r#"{"session":42,"provider":"claude_code","reason":"permission","message":"m","provider_session_id":null,"session_start":false,"turn_started":false}"#
+            r#"{"session":42,"provider":"claude_code","reason":"permission","message":"m","provider_session_id":null,"session_start":false,"turn_started":false,"usage":null}"#
         );
         assert_eq!(serde_json::from_str::<HookMessage>(&json).unwrap(), message);
+    }
+
+    #[test]
+    fn status_line_reports_context_and_limits() {
+        let input = serde_json::json!({
+            "context_window": {
+                "total_input_tokens": 1,
+                "context_window_size": 200000,
+                "used_percentage": 8,
+                "current_usage": {
+                    "input_tokens": 8500,
+                    "output_tokens": 1200,
+                    "cache_creation_input_tokens": 5000,
+                    "cache_read_input_tokens": 2000
+                }
+            },
+            "rate_limits": {
+                "five_hour": { "used_percentage": 23.5, "resets_at": 1 },
+                "seven_day": { "used_percentage": 41.2, "resets_at": 2 }
+            }
+        })
+        .to_string();
+        let usage = parse_claude_status(input.as_bytes())
+            .unwrap()
+            .usage
+            .unwrap();
+        assert_eq!(
+            usage,
+            Usage {
+                context_used: Some(15500),
+                context_size: Some(200000),
+                context_percent: Some(8.0),
+                five_hour_percent: Some(23.5),
+                seven_day_percent: Some(41.2),
+            }
+        );
+    }
+
+    #[test]
+    fn status_line_fields_may_be_absent() {
+        // Before the first API response, and for API-key accounts without plan limits.
+        let input = r#"{"context_window":{"context_window_size":1000000,"current_usage":null,"used_percentage":null}}"#;
+        let usage = parse_claude_status(input.as_bytes())
+            .unwrap()
+            .usage
+            .unwrap();
+        assert_eq!(
+            usage,
+            Usage {
+                context_size: Some(1000000),
+                ..Usage::default()
+            }
+        );
     }
 }

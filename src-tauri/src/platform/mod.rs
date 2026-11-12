@@ -4,6 +4,7 @@
 pub mod console;
 pub mod dialog;
 pub mod exe;
+pub mod files;
 pub mod info;
 pub mod ipc;
 pub mod process_tree;

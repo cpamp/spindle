@@ -1,11 +1,13 @@
 //! Claude Code 2.1.316: interactive --session-id UUID, --resume UUID; attention hooks through
-//! `--settings <file>` (D36).
+//! `--settings <file>` (D36). The status line reports context and plan usage to the app, then
+//! runs the user's own status line.
 use super::{
     AttentionSetup, HookCommand, LaunchRequest, LaunchSpec, Provider, ProviderError,
     SessionIdSupport,
 };
 use crate::domain::ProviderId;
 use crate::notifications::hook::SUBCOMMAND;
+use crate::notifications::status_line;
 use std::path::{Path, PathBuf};
 
 const HOOKS_FILE: &str = "claude-hooks.json";
@@ -84,16 +86,50 @@ impl Provider for ClaudeCode {
     /// A file rather than inline JSON: `claude.cmd` shims can't receive `"` (D7).
     fn attention_setup(&self, hooks: &HookCommand) -> AttentionSetup {
         let path = hooks.config_dir.join(HOOKS_FILE);
-        let settings = hook_settings(&hooks.program).to_string();
-        if let Err(e) = super::write_if_changed(&path, &settings) {
+        let mut settings = hook_settings(&hooks.program);
+        // A status line is a shell command string. A bare name resolved through a session-local
+        // PATH prefix needs no quoting in either Git Bash or PowerShell.
+        let name = hooks
+            .program
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let status_line = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+        if status_line {
+            settings["statusLine"] =
+                status_line_settings(name, status_line::user_status_line(None));
+        } else {
+            tracing::warn!("hook helper filename isn't shell-safe; usage footer off");
+        }
+        if let Err(e) = super::write_if_changed(&path, &settings.to_string()) {
             tracing::warn!(error = %e, "couldn't write Claude Code hook settings; attention hooks off");
             return AttentionSetup::default();
         }
         AttentionSetup {
             args: vec!["--settings".into(), path.to_string_lossy().into_owned()],
+            path_prepend: status_line
+                .then(|| hooks.program.parent().map(PathBuf::from))
+                .flatten(),
             ..AttentionSetup::default()
         }
     }
+}
+
+/// Our status line, keeping the display options of the user's own (which it runs).
+fn status_line_settings(program: &str, user: Option<serde_json::Value>) -> serde_json::Value {
+    let mut settings = serde_json::json!({
+        "type": "command",
+        "command": format!("{program} {}", status_line::SUBCOMMAND),
+    });
+    for key in ["padding", "refreshInterval", "hideVimModeIndicator"] {
+        if let Some(value) = user.as_ref().and_then(|u| u.get(key)) {
+            settings[key] = value.clone();
+        }
+    }
+    settings
 }
 
 /// Exec-form hooks (no shell, so no quoting) for every `Notification`, `Stop`, `SessionStart`

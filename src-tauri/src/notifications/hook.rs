@@ -19,7 +19,12 @@ const STDIN_MAX: u64 = 16 * 1024 * 1024;
 /// Runs the helper when the command line asks for it; returns the exit code.
 pub fn run_if_requested() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
-    if args.next()? != SUBCOMMAND {
+    let subcommand = args.next()?;
+    if subcommand == super::status_line::SUBCOMMAND {
+        super::status_line::run();
+        return Some(0);
+    }
+    if subcommand != SUBCOMMAND {
         return None;
     }
     let rest: Vec<OsString> = args.collect();
