@@ -7,6 +7,8 @@
   import { sessionStore } from "../../state/sessions.svelte";
   import { settingsStore } from "../../state/settings.svelte";
   import { treeStore } from "../../state/tree.svelte";
+  import { ui } from "../../state/ui.svelte";
+  import { start } from "./actions";
   import { joinArgs, splitArgs } from "../sessions/args";
   import { formatEnv, parseEnv } from "./env";
   import { randomAgentName } from "./names";
@@ -59,7 +61,15 @@
         notificationsEnabled: notifications,
       });
     }
-    else await createAgent({ ...common, provider, workspaceId });
+    else {
+      const created = await createAgent({ ...common, provider, workspaceId });
+      await treeStore.refresh();
+      // A new agent is started and shown right away; `start` reports its own failures.
+      if (workspace) ui.reveal([workspace.projectId, workspace.featureId, workspace.id]);
+      if (workspace && !workspace.missing) void start(created.id, "new");
+      else ui.select(created.id);
+      return;
+    }
     await treeStore.refresh();
   }
 </script>
@@ -108,7 +118,7 @@
       <label class="check"><input type="checkbox" bind:checked={notifications} /> OS notifications when this agent needs attention</label>
     {/if}
   {/if}
-  <p class="hint">Runs in {workspace?.path}. Changes apply to the next start.</p>
+  <p class="hint">Runs in {workspace?.path}. {initial ? "Changes apply to the next start." : "Starts as soon as it is created."}</p>
 </FormDialog>
 
 <style>

@@ -31,6 +31,18 @@
   let checking = $state(true);
   let branch = $state("");
   let existingBranch = $state("");
+  /** False checks out `checkoutBranch` as it is, instead of branching from `existingBranch`. */
+  let newBranch = $state(true);
+  let checkoutBranch = $state("");
+  // Git checks a branch out in one worktree at a time, so those already in one aren't offered.
+  const checkedOut = $derived(new Set(repo?.worktrees.flatMap((w) => (w.branch && !w.missing ? [w.branch] : [])) ?? []));
+  const free = $derived(repo?.branches.filter((b) => !checkedOut.has(b)) ?? []);
+  const slugSource = $derived(newBranch ? branch : checkoutBranch);
+
+  /** Switching to "Use this branch" carries the chosen branch over, if Git can check it out here. */
+  function useBase() {
+    if (!checkoutBranch && free.includes(existingBranch)) checkoutBranch = existingBranch;
+  }
   let importPath = $state("");
   const available = $derived(repo?.worktrees.filter((w) => !w.main && !w.bare && !w.missing) ?? []);
   const stale = $derived(repo?.worktrees.filter((w) => w.missing && !w.main && !w.locked) ?? []);
@@ -58,7 +70,8 @@
       await updateWorkspace(initial.id, { name, featureId: feature, path });
     } else if (kind === "worktree") {
       const created = await createWorktree({ projectId, featureId: feature, name: name.trim() || null,
-        branch, newBranch: true, baseBranch: existingBranch, path: path.trim() || null });
+        branch: newBranch ? branch : checkoutBranch, newBranch, baseBranch: newBranch ? existingBranch : undefined,
+        path: path.trim() || null });
       ui.selectWorkspace(created.id);
     } else if (kind === "import") {
       const imported = await importWorktree({ projectId, featureId: feature, name: name.trim() || null, path: importPath });
@@ -87,10 +100,25 @@
     {/if}
   {/if}
   {#if kind === "worktree" && !initial}
-    <BranchInput label="Existing branch" branches={repo?.branches ?? []} bind:value={existingBranch} placeholder="Search local branches" required />
-    <label>New branch<input bind:value={branch} required placeholder="feature/my-change" spellcheck="false" /></label>
+    {#if newBranch}
+      <BranchInput label="Base branch" branches={repo?.branches ?? []} bind:value={existingBranch} placeholder="Search local branches" required />
+    {:else}
+      <BranchInput label="Branch" branches={free} bind:value={checkoutBranch} placeholder="Search local branches" required />
+    {/if}
+    <div class="mode" role="radiogroup" aria-label="Branch">
+      <label class="check"><input type="radio" name="branch-mode" value={true} bind:group={newBranch} /> New branch</label>
+      <label class="check"><input type="radio" name="branch-mode" value={false} bind:group={newBranch} onchange={useBase} /> Use this branch (no new branch)</label>
+    </div>
+    {#if newBranch}
+      <label>New branch name<input bind:value={branch} required placeholder="feature/my-change" spellcheck="false" /></label>
+    {:else}
+      <p class="hint">
+        {#if repo && !free.length}Every local branch is already checked out in a worktree.
+        {:else}Branches already checked out in another worktree aren't listed.{/if}
+      </p>
+    {/if}
     <label>Destination (optional)<input bind:value={path} placeholder="Full path to a new folder" spellcheck="false" /></label>
-    <p class="hint">Default: {repo?.defaultLocation} / branch-{branch.replace(/[^a-zA-Z0-9_-]/g, "-") || "name"}. Existing folders are never overwritten.</p>
+    <p class="hint">Default: {repo?.defaultLocation} / branch-{slugSource.replace(/[^a-zA-Z0-9_-]/g, "-") || "name"}. Existing folders are never overwritten.</p>
   {:else if kind === "import"}
     <label>Existing worktree<select bind:value={importPath} required>
       <option value="" disabled>Choose a worktree</option>
@@ -115,3 +143,11 @@
   </label>
 
 </FormDialog>
+
+<style>
+  .mode {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-4);
+  }
+</style>

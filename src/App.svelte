@@ -26,6 +26,7 @@
   import { sessionStore } from "./state/sessions.svelte";
   import { settingsStore } from "./state/settings.svelte";
   import { treeStore } from "./state/tree.svelte";
+  import { readStorage, writeStorage } from "./state/storage";
   import { ui } from "./state/ui.svelte";
 
   let loadError = $state<string | null>(null);
@@ -34,6 +35,46 @@
   let checkingQuit = false;
   let quitError = $state<string | null>(null);
   let windowFocused = $state(document.hasFocus());
+
+  // Sidebar width: dragged from its right edge (double-click resets), remembered across launches.
+  const SIDEBAR_KEY = "sidebar-width";
+  const SIDEBAR_DEFAULT = 280;
+  const clampSidebar = (width: number) => Math.round(Math.min(Math.max(width, 180), Math.max(180, window.innerWidth * 0.6)));
+  let sidebarWidth = $state(clampSidebar(Number(readStorage("local", SIDEBAR_KEY)) || SIDEBAR_DEFAULT));
+  let resizing = $state(false);
+
+  function setSidebarWidth(width: number) {
+    sidebarWidth = clampSidebar(width);
+    writeStorage("local", SIDEBAR_KEY, String(sidebarWidth));
+  }
+
+  function beginResize(event: PointerEvent) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const handle = event.currentTarget as HTMLElement;
+    handle.setPointerCapture(event.pointerId);
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    resizing = true;
+    const move = (e: PointerEvent) => setSidebarWidth(startWidth + e.clientX - startX);
+    const end = () => {
+      resizing = false;
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", end);
+      handle.removeEventListener("pointercancel", end);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", end);
+    handle.addEventListener("pointercancel", end);
+  }
+
+  function resizeByKey(event: KeyboardEvent) {
+    const step = event.shiftKey ? 40 : 10;
+    if (event.key === "ArrowLeft") setSidebarWidth(sidebarWidth - step);
+    else if (event.key === "ArrowRight") setSidebarWidth(sidebarWidth + step);
+    else return;
+    event.preventDefault();
+  }
 
   const liveSessions = $derived(sessionStore.sessions.filter(isLive));
   const selected = $derived(treeStore.tree.agents.find((a) => a.id === ui.selectedAgentId));
@@ -193,11 +234,24 @@
   }
 </script>
 
-<div class="app" class:no-sidebar={ui.settingsOpen}>
+<div class="app" class:no-sidebar={ui.settingsOpen} class:resizing style:--sidebar-width="{sidebarWidth}px">
   <ModeStrip onGit={() => ui.openGit(selectedWorkspace)} />
   {#if !ui.settingsOpen}
     <aside>
       {#if ui.review}<GitSidebar review={ui.review} />{:else}<Sidebar />{/if}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+      <div
+        class="resize-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize sidebar"
+        aria-valuenow={sidebarWidth}
+        tabindex="0"
+        title="Drag to resize; double-click to reset"
+        onpointerdown={beginResize}
+        ondblclick={() => setSidebarWidth(SIDEBAR_DEFAULT)}
+        onkeydown={resizeByKey}
+      ></div>
     </aside>
   {/if}
   <main>
@@ -263,14 +317,39 @@
 <style>
   .app {
     display: grid;
-    grid-template-columns: 44px 280px minmax(0, 1fr);
+    grid-template-columns: 44px var(--sidebar-width, 280px) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) auto;
     height: 100vh;
   }
   .app.no-sidebar {
     grid-template-columns: 44px minmax(0, 1fr);
   }
+  .app.resizing {
+    cursor: col-resize;
+    user-select: none;
+  }
+  /* Terminals and iframes would otherwise swallow the drag's pointer events. */
+  .app.resizing main {
+    pointer-events: none;
+  }
+  .resize-handle {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 5;
+    width: 5px;
+    cursor: col-resize;
+    touch-action: none;
+  }
+  .resize-handle:hover,
+  .resize-handle:focus-visible,
+  .app.resizing .resize-handle {
+    background: var(--accent);
+    outline: none;
+  }
   aside {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-height: 0;

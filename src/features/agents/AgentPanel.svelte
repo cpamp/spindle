@@ -88,15 +88,25 @@
   <div class="body">
     {#if session}
       {#key session.id}
-        <TerminalView sessionId={session.id} active={focused} />
+        <TerminalView sessionId={session.id} active={focused && live} />
       {/key}
-    {:else}
-      <div class="placeholder">
+    {/if}
+    {#if !live}
+      <!-- Over the last session's terminal, dimmed so its final output still shows through. -->
+      <div class="launch" class:over={!!session}>
+        <button
+          class="start primary"
+          disabled={!options.canStart}
+          title={options.canResume ? `Continue session ${agent.lastProviderSessionId}` : "Start a new session"}
+          onclick={() => start(agent.id, options.canResume ? "resume" : "new")}
+        >
+          <svg viewBox="0 0 24 24" width="40" height="40" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" /></svg>
+          <span>{options.canResume ? "Resume" : "Start"}</span>
+        </button>
         {#if options.canResume}
-          Resume continues the saved conversation; New session starts a fresh one.
-        {:else if options.canStart}
-          Not running. Start a session to open this agent's terminal.
+          <button class="link" onclick={() => start(agent.id, "new")}>Start a new session instead</button>
         {/if}
+        <button class="delete" onclick={() => ui.open({ kind: "delete", target: { kind: "agent", agent } })}>Delete agent</button>
       </div>
     {/if}
   </div>
@@ -203,16 +213,59 @@
     color: var(--warn);
   }
   .body {
+    position: relative;
     flex: 1;
     min-height: 0;
   }
-  .placeholder {
-    display: grid;
-    place-items: center;
-    height: 100%;
+  .launch {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-3);
     padding: var(--space-4);
-    color: var(--muted);
-    text-align: center;
     background: var(--terminal-bg);
+  }
+  .launch.over {
+    background: color-mix(in srgb, var(--terminal-bg) 80%, transparent);
+  }
+  .start {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--space-2);
+    width: 128px;
+    height: 128px;
+    font-size: 16px;
+    font-weight: 600;
+    border-radius: 12px;
+  }
+  .start svg {
+    fill: currentColor;
+  }
+  .link {
+    padding: 0;
+    font-size: 12px;
+    color: var(--accent);
+    background: none;
+    border: 0;
+  }
+  .link:hover:not(:disabled) {
+    background: none;
+    text-decoration: underline;
+  }
+  .delete {
+    padding: 2px var(--space-3);
+    font-size: 12px;
+    color: var(--danger);
+    background: none;
+    border-color: var(--danger);
+  }
+  .delete:hover:not(:disabled) {
+    color: var(--on-accent);
+    background: var(--danger);
   }
 </style>

@@ -137,8 +137,9 @@
   }
 </script>
 
-{#snippet toggle(id: string, hasChildren: boolean)}
-  <span class="chevron" class:open={!ui.collapsed.has(id)} class:empty={!hasChildren} aria-hidden="true">▸</span>
+<!-- Always visible: every node has children, if only a "No …" placeholder, so rows at a depth line up. -->
+{#snippet toggle(id: string)}
+  <span class="chevron" class:open={!ui.collapsed.has(id)} aria-hidden="true">▸</span>
 {/snippet}
 
 {#snippet more(items: () => MenuItem[], label: string)}
@@ -169,7 +170,7 @@
   <li>
     <div class="row" class:selected={ui.focusedWorkspaceId === workspace.id} style:--depth={depth} oncontextmenu={(e) => openMenu(e, workspaceMenu(node))} role="none">
       <button class="node" onclick={() => { ui.selectWorkspace(workspace.id); ui.toggle(workspace.id); }} title={workspace.path} aria-expanded={!ui.collapsed.has(workspace.id)}>
-        {@render toggle(workspace.id, node.agents.length > 0)}
+        {@render toggle(workspace.id)}
         <span class="icon" aria-hidden="true">{workspace.kind === "main" ? "⌂" : "▫"}</span>
         <span class="label" class:missing={workspace.missing}>{workspace.name}</span>
         {#if workspace.missing}<span class="tag warn" title="The folder {workspace.path} no longer exists">missing</span>{/if}
@@ -239,7 +240,7 @@
       <li>
         <div class="row project" style:--depth={0} oncontextmenu={(e) => openMenu(e, projectMenu(node))} role="none">
           <button class="node" onclick={() => ui.toggle(project.id)} title={project.rootPath} aria-expanded={!ui.collapsed.has(project.id)}>
-            {@render toggle(project.id, hasChildren)}
+            {@render toggle(project.id)}
             <span class="label">{project.name}</span>
             {@render attentionBadge(node.attention)}
             {@render runningBadge(node.running, project.id)}
@@ -253,7 +254,7 @@
               <li>
                 <div class="row" style:--depth={1} oncontextmenu={(e) => openMenu(e, featureMenu(featureNode))} role="none">
                   <button class="node" onclick={() => ui.toggle(feature.id)} aria-expanded={!ui.collapsed.has(feature.id)}>
-                    {@render toggle(feature.id, featureNode.workspaces.length > 0)}
+                    {@render toggle(feature.id)}
                     <span class="icon" aria-hidden="true">◇</span>
                     <span class="label">{feature.name}</span>
                     {@render attentionBadge(featureNode.attention)}
@@ -347,12 +348,16 @@
   .row.shown {
     box-shadow: inset 2px 0 0 var(--accent);
   }
+  /* Matches a .node's padding and gap, so its text lines up with sibling rows'. */
   .row.placeholder {
-    gap: var(--space-1);
+    gap: 5px;
     padding-top: 2px;
     padding-bottom: 2px;
     font-size: 12px;
     color: var(--muted);
+  }
+  .row.placeholder > .chevron {
+    margin-left: 4px;
   }
   .row.placeholder:hover {
     background: none;
