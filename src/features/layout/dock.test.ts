@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyDrop, canAddPane, dropPreview, dropTargetAt, type DockSource, type DropTarget } from "./dock";
-import { closePane, toggleLock, isLeaf, leaves, measure, showAgent, singleLayout, splitFocused, type Layout, type LayoutNode, type Split } from "./layout";
+import { applyDrop, canAddPane, centerLocked, dropPreview, dropTargetAt, type DockSource, type DropTarget } from "./dock";
+import { closePane, setLock, toggleLock, isLeaf, leaves, measure, showAgent, singleLayout, splitFocused, type Layout, type LayoutNode, type Split } from "./layout";
 
 /** The tree with agents for leaves: `row(a, column(b, c))`. */
 function draw(layout: Layout, node: LayoutNode = layout.root): string {
@@ -141,21 +141,31 @@ describe("a locked pane", () => {
     const l = locked();
     const next = applyDrop(l, fromSidebar("x"), { kind: "edge", paneId: paneOf(l, "b"), side: "bottom" });
     expect(draw(next)).toBe("row(a, column(b, x))");
-    expect(next.panes.find((p) => p.agentId === "b")?.locked).toBe(true);
-    expect(next.panes.find((p) => p.agentId === "x")?.locked).toBe(false);
+    expect(next.panes.find((p) => p.agentId === "b")?.lock?.scope).toBe("agent");
+    expect(next.panes.find((p) => p.agentId === "x")?.lock).toBeNull();
   });
 
   it("can itself move, keeping its lock", () => {
     const l = locked();
     const next = applyDrop(l, fromPane(l, "b"), { kind: "center", paneId: paneOf(l, "a") });
     expect(draw(next)).toBe("row(b, a)");
-    expect(next.panes.find((p) => p.agentId === "b")?.locked).toBe(true);
+    expect(next.panes.find((p) => p.agentId === "b")?.lock?.scope).toBe("agent");
   });
 
   it("offers nothing to a new agent once every pane in view is full", () => {
     const full = toggleLock(columns("a", "b", "c", "d"), 0);
     expect(dropTargetAt(full, fromSidebar("x"), 100, 400, 1000, 800)).toBeNull();
     expect(dropTargetAt(full, fromSidebar("x"), 600, 400, 1000, 800)).toEqual({ kind: "center", paneId: paneOf(full, "b") });
+  });
+
+  it("locked to a workspace, takes that workspace's agents from the sidebar but not another pane", () => {
+    const placeOf = (id: string) => ({ agent: id, workspace: id.startsWith("w") ? "w1" : "w2", feature: null, project: "p" });
+    const l = setLock(columns("a", "w-b"), 1, { scope: "workspace", id: "w1" });
+    const middle = { kind: "center", paneId: paneOf(l, "w-b") } as const;
+    expect(draw(applyDrop(l, fromSidebar("w-c"), middle, placeOf))).toBe("row(a, w-c)");
+    expect(applyDrop(l, fromSidebar("x"), middle, placeOf)).toBe(l);
+    expect(applyDrop(l, fromPane(l, "a"), middle, placeOf)).toBe(l);
+    expect(centerLocked(l, fromSidebar("w-c"), paneOf(l, "w-b"), placeOf)).toBe(false);
   });
 });
 

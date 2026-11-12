@@ -61,14 +61,17 @@
       <hr />
     {:else}
       <button
-        role="menuitem"
+        role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+        aria-checked={item.checked}
         class:danger={item.danger}
+        class:choice={item.checked !== undefined}
         disabled={item.disabled}
         title={item.title}
         onclick={() => {
           ui.menu = null;
           item.action();
-        }}>{item.label}</button
+        }}
+        >{#if item.checked !== undefined}<span class="check" aria-hidden="true">{item.checked ? "✓" : ""}</span>{/if}{item.label}</button
       >
     {/if}
   {/each}
@@ -110,6 +113,11 @@
   button.danger:focus-visible {
     background: var(--selected);
     filter: none;
+  }
+  .check {
+    display: inline-block;
+    width: 1.2em;
+    margin-left: -2px;
   }
   hr {
     margin: 4px 2px;

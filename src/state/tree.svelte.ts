@@ -3,6 +3,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { listProviders, type ProviderId, type ProviderInfo } from "../services/agents";
 import { getTree, type Tree } from "../services/projects";
+import type { AgentPlace } from "../features/layout/layout";
 
 class TreeStore {
   tree = $state<Tree>({ projects: [], features: [], workspaces: [], agents: [] });
@@ -32,6 +33,13 @@ class TreeStore {
   providerName(id: ProviderId): string {
     return this.provider(id)?.displayName ?? id;
   }
+
+  /** The agent's workspace, feature and project, which scoped pane locks compare against. */
+  placeOf = (agentId: string): AgentPlace | undefined => {
+    const agent = this.tree.agents.find((a) => a.id === agentId);
+    const workspace = agent && this.tree.workspaces.find((w) => w.id === agent.workspaceId);
+    return workspace && { agent: agentId, workspace: workspace.id, feature: workspace.featureId, project: workspace.projectId };
+  };
 }
 
 export const treeStore = new TreeStore();

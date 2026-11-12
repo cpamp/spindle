@@ -22,6 +22,8 @@
   import { OutputStream } from "./stream";
   import { terminalTheme } from "./theme";
   import { referenceTerminals, safePasteText } from "./references";
+  import { joinPastedLines, needsPasteConfirmation } from "./paste";
+  import PasteDialog from "./PasteDialog.svelte";
 
   /** `active`: this is the focused pane, so it takes keyboard focus. */
   let { sessionId, active = true }: { sessionId: number; active?: boolean } = $props();
@@ -31,8 +33,16 @@
   /** Input, resize or clipboard failures; shown instead of being dropped silently. */
   let ioError = $state<string | null>(null);
   let ready = $state(false);
+  /** A multi-line paste held back until the user confirms it (see paste.ts). */
+  let pendingPaste = $state<string | null>(null);
   let current: Terminal | undefined;
   const fit = new FitAddon();
+
+  function resolvePaste(text: string | null) {
+    pendingPaste = null;
+    if (text) current?.paste(text);
+    current?.focus();
+  }
 
   const ioFailed = (what: string) => (error: unknown) => {
     ioError = `${what}: ${errorMessage(error)}`;
@@ -141,6 +151,19 @@
       return true;
     });
 
+    // Ctrl+V, Ctrl+Shift+V and right-click Paste all arrive as a paste event on xterm's textarea.
+    // Catch it first (capture phase) and hold back multi-line text the program would get as
+    // separate Enter presses.
+    const guardPaste = (event: ClipboardEvent) => {
+      const text = event.clipboardData?.getData("text/plain") ?? "";
+      const bracketed = term.modes.bracketedPasteMode && !term.options.ignoreBracketedPasteMode;
+      if (!needsPasteConfirmation(text, bracketed)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      pendingPaste = text;
+    };
+    container.addEventListener("paste", guardPaste, true);
+
     let frame = 0;
     const observer = new ResizeObserver(() => {
       cancelAnimationFrame(frame);
@@ -174,6 +197,8 @@
       disposed = true;
       ready = false;
       unregister();
+      container.removeEventListener("paste", guardPaste, true);
+      pendingPaste = null;
       stream.dispose();
       observer.disconnect();
       cancelAnimationFrame(frame);
@@ -196,6 +221,15 @@
     </div>
   {/if}
   <div class="terminal-host" bind:this={container}></div>
+  {#if pendingPaste !== null}
+    {@const text = pendingPaste}
+    <PasteDialog
+      {text}
+      onPaste={() => resolvePaste(text)}
+      onPasteJoined={() => resolvePaste(joinPastedLines(text))}
+      onCancel={() => resolvePaste(null)}
+    />
+  {/if}
 </div>
 
 <style>

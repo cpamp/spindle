@@ -70,6 +70,7 @@ Optional installed-CLI smoke: `cargo test --test sessions phase2_installed_provi
 | 6.7 | Persist layout | Quit and restart; also Ctrl+R. Then start from a layout saved by an older version | Same arrangement, sizes, pane contents and focused pane. An older columns, rows or 2×2 layout comes back as it was |
 | 6.7a | Four-pane limit | With four panes, drag a fifth agent from the sidebar, then drag a pane by its header | The sidebar agent can only replace a pane (edge arrows dimmed; "Open to the right" disabled). The pane can still move anywhere |
 | 6.7b | Locks | In three panes, lock two and focus one of them; click, Ctrl+number and drag other agents; try to lock the last unlocked pane; close the unlocked pane; restart | Agents go to the unlocked pane, marked with a dashed edge. An agent already showing just gets focus. The middle of a locked pane offers no drop, but its edges do. The last lock is disabled. Closing unlocks the most recently used pane. Locks survive the restart |
+| 6.7c | Scoped locks | Right-click a pane's lock icon and lock it to its workspace, then its feature, then its project; each time, select agents inside and outside that scope and drag them from the sidebar onto the pane's middle; restart | The menu ticks the current scope; "Lock to feature" is disabled for a workspace outside a feature. The icon shows the scope's name. Agents inside the scope replace the pane's agent, keeping the lock, even while another pane is focused; agents outside go to the unlocked pane, and their drop on the middle isn't offered. The scope survives the restart |
 | 6.8 | Deleted agent | Delete an agent shown in a pane | Pane becomes "Empty pane." |
 | 6.9 | Ctrl+1..9 | Focus a terminal; press Ctrl+1, Ctrl+3, Ctrl+9 | The 1st/3rd/9th agent (sidebar order) is shown; nothing is typed into the terminal |
 | 6.10 | Ctrl+Tab | Ctrl+Tab / Ctrl+Shift+Tab inside a terminal | Next/previous agent; collapsed tree nodes expand to it |
@@ -667,3 +668,12 @@ Validation after D65: **121 Rust unit/attention integration tests passed**, incl
 new ephemeral-session regression; **160 frontend tests passed**. Svelte/type checks, ESLint,
 production build, Clippy with warnings denied, targeted rustfmt, and diff whitespace checks
 also passed. Existing Windows user data was inspected read-only and left unchanged.
+
+## Bundled ConPTY and multi-line paste (D67)
+
+| # | Area | Steps | Expected |
+|---|------|-------|----------|
+| 9.1 | Windows 10 paste | On Windows 10, paste a multi-line stack trace into Claude Code with Ctrl+V and with right-click Paste | The whole trace arrives as one paste; no dialog |
+| 9.2 | Bundled ConPTY in use | Start a session, then check its process tree in Task Manager or Process Explorer | `OpenConsole.exe` (not `conhost.exe`) hosts the session |
+| 9.3 | Paste guard | Paste multi-line text into PowerShell or `cmd` | Dialog shows the line count. Cancel sends nothing, Paste as one line sends the joined text with no Enter, Paste anyway sends it as-is |
+| 9.4 | Single line | Paste one line with no line break into any session | Pasted directly; no dialog |

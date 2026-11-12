@@ -6,12 +6,37 @@ export type Direction = "row" | "column";
 
 export type Side = "left" | "right" | "top" | "bottom";
 
+/** What a locked pane is held to, narrowest first. */
+export type LockScope = "agent" | "workspace" | "feature" | "project";
+export const LOCK_SCOPES: readonly LockScope[] = ["agent", "workspace", "feature", "project"];
+
+/** A pane only shows agents inside this agent, workspace, feature or project. */
+export interface PaneLock {
+  scope: LockScope;
+  /** The ID of the agent, workspace, feature or project. */
+  id: string;
+}
+
+/** Where an agent sits in the tree, which decides whether a scoped lock lets it in. */
+export interface AgentPlace {
+  agent: string;
+  workspace: string;
+  /** Null for a workspace outside any feature, which can't be locked to by feature. */
+  feature: string | null;
+  project: string;
+}
+export type PlaceOf = (agentId: string) => AgentPlace | undefined;
+const nowhere: PlaceOf = () => undefined;
+
 export interface Pane {
   /** Stable key, so a pane's terminal survives other panes opening, closing and moving. */
   id: string;
   agentId: string | null;
-  /** Keeps its agent when one is selected or dropped. At least one pane is always unlocked. */
-  locked: boolean;
+  /**
+   * Null when unlocked. A locked pane keeps its agent unless one inside its lock is selected or
+   * dropped. At least one pane is always unlocked.
+   */
+  lock: PaneLock | null;
 }
 
 export interface Leaf {
@@ -70,7 +95,7 @@ const MIN_PANE_PX: Record<Direction, number> = { row: 160, column: 90 };
 
 let nextId = 0;
 const newId = (): string => `pane-${Date.now().toString(36)}-${nextId++}`;
-export const newPane = (agentId: string | null = null): Pane => ({ id: newId(), agentId, locked: false });
+export const newPane = (agentId: string | null = null): Pane => ({ id: newId(), agentId, lock: null });
 
 export const isLeaf = (node: LayoutNode): node is Leaf => "paneId" in node;
 
@@ -298,7 +323,7 @@ export function splitFocused(layout: Layout, side: Side): Layout {
 export function toggleSplit(layout: Layout): Layout {
   const current = layout.panes[layout.focused];
   if (!current) return layout;
-  if (isSplit(layout)) return { ...layout, root: { paneId: current.id }, panes: [{ ...current, locked: false }], focused: 0 };
+  if (isSplit(layout)) return { ...layout, root: { paneId: current.id }, panes: [{ ...current, lock: null }], focused: 0 };
   const ids = leaves(layout.lastSplit);
   const place = ids.includes(current.id) ? current.id : ids[0];
   const added: Pane[] = [];
@@ -334,45 +359,86 @@ export function trackFocus(layout: Layout): Layout {
   return { ...layout, recent: [id, ...layout.recent.filter((r) => r !== id && known.has(r))] };
 }
 
-/** The index of the pane that a selected agent goes to: the focused one, or the last used unlocked one. */
-export function selectionTarget(layout: Layout): number {
-  if (!layout.panes[layout.focused]?.locked) return layout.focused;
-  const order = [...layout.recent, ...leaves(layout.root)];
+/** The lock holding a pane to this agent's place at `scope`; null if it has no feature to hold to. */
+export function lockFor(place: AgentPlace, scope: LockScope): PaneLock | null {
+  const id = place[scope];
+  return id === null ? null : { scope, id };
+}
+
+/** Whether a pane with this lock may show the agent. An unlocked pane shows anything; no lock admits "none". */
+export function lockAllows(lock: PaneLock | null, agentId: string | null, placeOf: PlaceOf = nowhere): boolean {
+  if (!lock) return true;
+  if (agentId === null) return false;
+  if (lock.scope === "agent") return lock.id === agentId;
+  return placeOf(agentId)?.[lock.scope] === lock.id;
+}
+
+/**
+ * The index of the pane that a selected agent goes to. A pane locked to the agent's workspace,
+ * feature or project claims it first (the narrowest lock, then the last used), since that is what
+ * the lock is for. Otherwise the focused pane if it's unlocked, or else the last used unlocked one.
+ */
+export function selectionTarget(layout: Layout, agentId: string | null = null, placeOf: PlaceOf = nowhere): number {
+  const order = [...new Set([...layout.recent, ...leaves(layout.root)])];
+  const indexOf = (id: string) => layout.panes.findIndex((p) => p.id === id);
+  const claims = order
+    .map(indexOf)
+    .filter((i) => {
+      const lock = layout.panes[i]?.lock;
+      return lock && lock.scope !== "agent" && lockAllows(lock, agentId, placeOf);
+    })
+    .sort((a, b) => scopeRank(layout.panes[a]) - scopeRank(layout.panes[b]));
+  if (claims[0] !== undefined) return claims[0];
+  if (layout.panes[layout.focused] && !layout.panes[layout.focused]?.lock) return layout.focused;
   for (const id of order) {
-    const index = layout.panes.findIndex((p) => p.id === id && !p.locked);
-    if (index >= 0) return index;
+    const index = indexOf(id);
+    if (index >= 0 && !layout.panes[index]?.lock) return index;
   }
   return layout.focused;
 }
 
+const scopeRank = (pane: Pane | undefined): number => LOCK_SCOPES.indexOf(pane?.lock?.scope ?? "agent");
+
 /** Whether this pane may be locked now: at least one other pane must stay unlocked. */
 export const canLock = (layout: Layout, index: number): boolean =>
-  Boolean(layout.panes[index]?.agentId) && layout.panes.some((p, i) => i !== index && !p.locked);
+  Boolean(layout.panes[index]?.agentId) && layout.panes.some((p, i) => i !== index && !p.lock);
 
-/** Locks or unlocks a pane, unless that would leave every pane locked. */
+/**
+ * Locks a pane (or changes what it's locked to), or unlocks it with `null`. Refused if that would
+ * leave every pane locked, or the pane is empty.
+ */
+export function setLock(layout: Layout, index: number, lock: PaneLock | null): Layout {
+  const pane = layout.panes[index];
+  if (!pane) return layout;
+  if (lock && (!pane.agentId || (!pane.lock && !canLock(layout, index)))) return layout;
+  if (pane.lock?.scope === lock?.scope && pane.lock?.id === lock?.id) return layout;
+  return { ...layout, panes: layout.panes.map((p, i) => (i === index ? { ...p, lock } : p)) };
+}
+
+/** Unlocks a locked pane, or locks one to its agent, the default lock. */
 export function toggleLock(layout: Layout, index: number): Layout {
   const pane = layout.panes[index];
-  if (!pane || (!pane.locked && !canLock(layout, index))) return layout;
-  return { ...layout, panes: layout.panes.map((p, i) => (i === index ? { ...p, locked: !p.locked } : p)) };
+  if (!pane) return layout;
+  return setLock(layout, index, pane.lock || !pane.agentId ? null : { scope: "agent", id: pane.agentId });
 }
 
 /** Restores "one pane is unlocked" by unlocking the most recently used pane. */
 function keepOneUnlocked(layout: Layout): Layout {
-  if (layout.panes.some((p) => !p.locked)) return layout;
+  if (layout.panes.some((p) => !p.lock)) return layout;
   const known = layout.recent.find((id) => layout.panes.some((p) => p.id === id)) ?? layout.panes[layout.focused]?.id;
-  return { ...layout, panes: layout.panes.map((p) => (p.id === known ? { ...p, locked: false } : p)) };
+  return { ...layout, panes: layout.panes.map((p) => (p.id === known ? { ...p, lock: null } : p)) };
 }
 
 /**
  * Shows an agent. If a pane already shows it, that pane gets focus (one view per session: its
  * PTY has one size), locked or not. Otherwise it replaces what the target pane shows.
  */
-export function showAgent(layout: Layout, agentId: string | null): Layout {
+export function showAgent(layout: Layout, agentId: string | null, placeOf: PlaceOf = nowhere): Layout {
   if (agentId !== null) {
     const existing = layout.panes.findIndex((p) => p.agentId === agentId);
     if (existing >= 0) return focusPane(layout, existing);
   }
-  const target = selectionTarget(layout);
+  const target = selectionTarget(layout, agentId, placeOf);
   const panes = layout.panes.map((p, i) => (i === target ? { ...p, agentId } : p));
   return { ...layout, panes, focused: target };
 }
@@ -381,7 +447,7 @@ export function showAgent(layout: Layout, agentId: string | null): Layout {
 export function closePane(layout: Layout, index: number): Layout {
   const closing = layout.panes[index];
   if (!closing) return layout;
-  if (layout.panes.length === 1) return { ...layout, panes: layout.panes.map((p) => ({ ...p, agentId: null, locked: false })) };
+  if (layout.panes.length === 1) return { ...layout, panes: layout.panes.map((p) => ({ ...p, agentId: null, lock: null })) };
   const root = removeLeaf(layout.root, closing.id) ?? layout.root;
   const panes = layout.panes.filter((_, i) => i !== index);
   const focused = index < layout.focused ? layout.focused - 1 : Math.min(layout.focused, panes.length - 1);
@@ -391,7 +457,7 @@ export function closePane(layout: Layout, index: number): Layout {
 /** Empties panes whose agent no longer exists (deleted, or its project removed), which unlocks them. */
 export function forgetMissingAgents(layout: Layout, known: ReadonlySet<string>): Layout {
   if (layout.panes.every((p) => p.agentId === null || known.has(p.agentId))) return layout;
-  const panes = layout.panes.map((p) => (p.agentId !== null && !known.has(p.agentId) ? { ...p, agentId: null, locked: false } : p));
+  const panes = layout.panes.map((p) => (p.agentId !== null && !known.has(p.agentId) ? { ...p, agentId: null, lock: null } : p));
   return { ...layout, panes };
 }
 
@@ -411,7 +477,7 @@ export function serializeLayout(layout: Layout): string {
     panes: layout.panes.map((p) => p.agentId),
     focused: layout.focused,
     lastSplit: saveNode(layout.lastSplit, () => 0),
-    locked: layout.panes.flatMap((p, i) => (p.locked ? [i] : [])),
+    locks: layout.panes.flatMap((p, pane) => (p.lock ? [{ pane, ...p.lock }] : [])),
     recent: layout.recent.map((id) => ids.indexOf(id)).filter((i) => i >= 0),
   });
 }
@@ -468,11 +534,16 @@ export function parseLayout(saved: string | null, legacyAgentId: string | null):
     if (panes.length === 0) return singleLayout(legacyAgentId);
     const paneIds = panes.map((p) => p.id);
     const focused = typeof v.focused === "number" && v.focused >= 0 && v.focused < panes.length ? Math.floor(v.focused) : 0;
-    const locked = new Set(Array.isArray(v.locked) ? v.locked : []);
+    const locks = parseLocks(v);
     const recent = Array.isArray(v.recent) ? v.recent : [];
     return keepOneUnlocked({
       root: parseRoot(v, paneIds),
-      panes: panes.map((p, i) => ({ ...p, locked: locked.has(i) && p.agentId !== null })),
+      panes: panes.map((p, i) => {
+        const lock = locks.get(i);
+        if (!lock || p.agentId === null) return p;
+        // An agent lock always names the pane's own agent.
+        return { ...p, lock: lock.scope === "agent" ? { scope: "agent", id: p.agentId } : lock };
+      }),
       focused,
       lastSplit: parseLastSplit(v.lastSplit),
       recent: recent.flatMap((i) => (typeof i === "number" && paneIds[i] !== undefined ? [paneIds[i]] : [])),
@@ -480,6 +551,23 @@ export function parseLayout(saved: string | null, legacyAgentId: string | null):
   } catch {
     return singleLayout(legacyAgentId);
   }
+}
+
+/** Saved locks by pane index. Versions before scoped locks saved `locked`, the indices of agent locks. */
+function parseLocks(saved: Record<string, unknown>): Map<number, PaneLock> {
+  const locks = new Map<number, PaneLock>();
+  if (Array.isArray(saved.locks)) {
+    for (const entry of saved.locks as unknown[]) {
+      if (!entry || typeof entry !== "object") continue;
+      const { pane, scope, id } = entry as Record<string, unknown>;
+      if (typeof pane === "number" && typeof id === "string" && LOCK_SCOPES.includes(scope as LockScope)) {
+        locks.set(pane, { scope: scope as LockScope, id });
+      }
+    }
+  } else if (Array.isArray(saved.locked)) {
+    for (const pane of saved.locked as unknown[]) if (typeof pane === "number") locks.set(pane, { scope: "agent", id: "" });
+  }
+  return locks;
 }
 
 /** The saved tree if it places every pane exactly once; otherwise the older arrangement, or columns. */

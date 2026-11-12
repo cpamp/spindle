@@ -1,6 +1,7 @@
 // The drag in progress. Pointer events, not HTML5 drag and drop: pointer capture keeps the terminals
 // from seeing the mouse, and it doesn't depend on how a webview treats native drags.
 
+import { treeStore } from "../../state/tree.svelte";
 import { ui } from "../../state/ui.svelte";
 import { dropTargetAt, type DockSource, type DropTarget } from "./dock";
 
@@ -24,7 +25,7 @@ class DockDrag {
       this.active.x = x;
       this.active.y = y;
       const box = this.grid?.getBoundingClientRect();
-      this.target = box ? dropTargetAt(ui.layout, source, x - box.left, y - box.top, box.width, box.height) : null;
+      this.target = box ? dropTargetAt(ui.layout, source, x - box.left, y - box.top, box.width, box.height, treeStore.placeOf) : null;
     };
     const move = (e: PointerEvent) => {
       if (e.pointerId !== pointerId) return;

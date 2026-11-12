@@ -9,6 +9,11 @@ import {
   measure,
   moveDivider,
   canLock,
+  focusPane,
+  lockFor,
+  setLock,
+  type AgentPlace,
+  type LockScope,
   selectionTarget,
   toggleLock,
   trackFocus,
@@ -134,37 +139,122 @@ describe("pane layout", () => {
       let l = toggleLock(toggleLock(three(), 0), 1);
       expect(canLock(l, 2)).toBe(false);
       expect(toggleLock(l, 2)).toBe(l);
-      expect(l.panes.map((p) => p.locked)).toEqual([true, true, false]);
+      expect(l.panes.map((p) => !!p.lock)).toEqual([true, true, false]);
       // Unlocking is always allowed, which frees another pane to lock.
       l = toggleLock(l, 0);
       expect(canLock(l, 2)).toBe(true);
       // Neither a lone pane nor an empty one can lock.
-      expect(toggleLock(singleLayout("a"), 0).panes[0]?.locked).toBe(false);
+      expect(toggleLock(singleLayout("a"), 0).panes[0]?.lock).toBeNull();
       expect(canLock(columns(null, 2), 1)).toBe(false);
     });
 
     it("unlocks the most recently used pane when the only unlocked one closes", () => {
       let l = toggleLock(toggleLock(three(), 0), 1);
       l = closePane(l, 2);
-      expect(l.panes.map((p) => [p.agentId, p.locked])).toEqual([["a", true], ["b", false]]);
+      expect(l.panes.map((p) => [p.agentId, !!p.lock])).toEqual([["a", true], ["b", false]]);
     });
 
     it("unlocks a lone pane and a pane whose agent is deleted", () => {
       const l = toggleLock(three(), 2);
-      expect(toggleSplit(l).panes[0]?.locked).toBe(false);
-      expect(forgetMissingAgents(l, new Set(["a", "b"])).panes[2]).toMatchObject({ agentId: null, locked: false });
+      expect(toggleSplit(l).panes[0]?.lock).toBeNull();
+      expect(forgetMissingAgents(l, new Set(["a", "b"])).panes[2]).toMatchObject({ agentId: null, lock: null });
     });
 
     it("saves locks and recency", () => {
       const l = toggleLock(three(), 2);
       const restored = parseLayout(serializeLayout(l), null);
-      expect(restored.panes.map((p) => p.locked)).toEqual([false, false, true]);
+      expect(restored.panes.map((p) => !!p.lock)).toEqual([false, false, true]);
       expect(selectionTarget(restored)).toBe(1);
       // Older saves have no locks; a save locking every pane or an empty one is repaired.
-      expect(parseLayout(JSON.stringify({ panes: ["a", "b"] }), null).panes.some((p) => p.locked)).toBe(false);
+      expect(parseLayout(JSON.stringify({ panes: ["a", "b"] }), null).panes.some((p) => !!p.lock)).toBe(false);
       const all = parseLayout(JSON.stringify({ panes: ["a", "b"], locked: [0, 1], recent: [1, 0] }), null);
-      expect(all.panes.map((p) => p.locked)).toEqual([true, false]);
-      expect(parseLayout(JSON.stringify({ panes: ["a", null], locked: [1] }), null).panes[1]?.locked).toBe(false);
+      expect(all.panes.map((p) => !!p.lock)).toEqual([true, false]);
+      expect(parseLayout(JSON.stringify({ panes: ["a", null], locked: [1] }), null).panes[1]?.lock).toEqual(null);
+      // Older saves' `locked` means locked to the agent.
+      expect(all.panes[0]?.lock).toEqual({ scope: "agent", id: "a" });
+    });
+  });
+
+  describe("scoped locks", () => {
+    // a and b share workspace w1 in feature f1; c is in w2, outside any feature; all three are in p1.
+    // x is in another project.
+    const places: Record<string, AgentPlace> = {
+      a: { agent: "a", workspace: "w1", feature: "f1", project: "p1" },
+      b: { agent: "b", workspace: "w1", feature: "f1", project: "p1" },
+      c: { agent: "c", workspace: "w2", feature: null, project: "p1" },
+      d: { agent: "d", workspace: "w3", feature: "f1", project: "p1" },
+      x: { agent: "x", workspace: "w9", feature: null, project: "p2" },
+    };
+    const placeOf = (id: string) => places[id];
+    /** Panes showing a and x, with a's pane focused and locked at `scope`. */
+    const lockedTo = (scope: LockScope): Layout => {
+      const l = trackFocus(showAgent(trackFocus(showAgent(columns(null, 2), "x")), "a"));
+      const pane = l.panes.findIndex((p) => p.agentId === "a");
+      return setLock(focusPane(l, pane), pane, lockFor(places.a as AgentPlace, scope));
+    };
+
+    it("lets in only agents inside the lock, sending others to an unlocked pane", () => {
+      const cases: [LockScope, string[], string[]][] = [
+        ["agent", [], ["b", "c", "d"]],
+        ["workspace", ["b"], ["c", "d"]],
+        ["feature", ["b", "d"], ["c"]],
+        ["project", ["b", "c", "d"], []],
+      ];
+      for (const [scope, inside, outside] of cases) {
+        const l = lockedTo(scope);
+        const locked = l.focused;
+        for (const id of inside) expect(showAgent(l, id, placeOf).panes[locked]?.agentId, `${scope} admits ${id}`).toBe(id);
+        for (const id of [...outside, "x2"]) {
+          const next = showAgent(l, id, placeOf);
+          expect(next.panes[locked]?.agentId, `${scope} refuses ${id}`).toBe("a");
+          expect(next.panes[next.focused]?.agentId).toBe(id);
+        }
+        // The lock stays put when another agent inside it takes the pane.
+        expect(showAgent(l, inside[0] ?? "a", placeOf).panes[locked]?.lock).toEqual(l.panes[locked]?.lock);
+      }
+    });
+
+    it("claims agents inside its scope even when another pane is focused", () => {
+      const l = lockedTo("workspace");
+      const locked = l.focused;
+      const elsewhere = focusPane(l, 1 - locked);
+      const next = showAgent(elsewhere, "b", placeOf);
+      expect(next.panes[locked]?.agentId).toBe("b");
+      expect(next.focused).toBe(locked);
+      // Agents outside it still go to the focused, unlocked pane.
+      expect(showAgent(elsewhere, "c", placeOf).panes[1 - locked]?.agentId).toBe("c");
+    });
+
+    it("prefers the narrowest scope that contains the agent", () => {
+      // Three panes: a locked to its project, b locked to its workspace, and an unlocked one focused.
+      const three = columns(null, 3);
+      let l: Layout = { ...three, panes: three.panes.map((p, i) => ({ ...p, agentId: ["a", "b", "x"][i] ?? null })) };
+      const [pa, pb] = [0, 1];
+      l = setLock(l, pa, lockFor(places.a as AgentPlace, "project"));
+      l = setLock(l, pb, lockFor(places.b as AgentPlace, "workspace"));
+      l = focusPane(l, 2);
+      expect(selectionTarget(l, "b2", (id) => (id === "b2" ? { ...(places.b as AgentPlace), agent: "b2" } : placeOf(id)))).toBe(pb);
+      expect(selectionTarget(l, "c", placeOf)).toBe(pa);
+      expect(selectionTarget(l, "x2", placeOf)).toBe(l.focused);
+    });
+
+    it("can't lock to a feature the workspace isn't in", () => {
+      expect(lockFor(places.c as AgentPlace, "feature")).toBeNull();
+      expect(lockFor(places.c as AgentPlace, "project")).toEqual({ scope: "project", id: "p1" });
+    });
+
+    it("changes scope on a locked pane even when it's the only other one", () => {
+      const l = lockedTo("agent");
+      const widened = setLock(l, l.focused, { scope: "project", id: "p1" });
+      expect(widened.panes[l.focused]?.lock).toEqual({ scope: "project", id: "p1" });
+      expect(setLock(widened, l.focused, null).panes[l.focused]?.lock).toBeNull();
+    });
+
+    it("saves the scope", () => {
+      const l = lockedTo("feature");
+      expect(parseLayout(serializeLayout(l), null).panes[l.focused]?.lock).toEqual({ scope: "feature", id: "f1" });
+      const bad = JSON.stringify({ panes: ["a", "b"], locks: [{ pane: 0, scope: "galaxy", id: "z" }] });
+      expect(parseLayout(bad, null).panes[0]?.lock).toBeNull();
     });
   });
 

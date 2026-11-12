@@ -6,6 +6,8 @@
   import { treeStore } from "../../state/tree.svelte";
   import { ui } from "../../state/ui.svelte";
   import TerminalView from "../../terminal/TerminalView.svelte";
+  import type { PaneLock } from "../layout/layout";
+  import { lockName } from "../layout/lockName";
   import { attentionLabel, dotState, statusLabel } from "../sessions/status";
   import { level, percent, tokens } from "../sessions/usage";
   import { start, stop } from "./actions";
@@ -15,7 +17,7 @@
     agent,
     focused = true,
     dockable = false,
-    locked = false,
+    lock = null,
     lockable = false,
     onToggleLock,
     onClose,
@@ -23,10 +25,11 @@
     agent: Agent;
     focused?: boolean;
     dockable?: boolean;
-    locked?: boolean;
+    /** What the pane is locked to; null when unlocked. */
+    lock?: PaneLock | null;
     /** False on the last unlocked pane, which has to stay unlocked. */
     lockable?: boolean;
-    /** Absent where locks don't apply: a lone pane, and the Git tab. */
+    /** Absent where locks don't apply: a lone pane, and the Git tab. Right-click picks the lock's scope. */
     onToggleLock?: () => void;
     onClose?: () => void;
   } = $props();
@@ -39,6 +42,18 @@
   /** Only Claude Code reports usage; the footer waits with dashes until its first report. */
   const showUsage = $derived(live && session?.provider === "claude_code");
   const usage = $derived(session?.usage ?? null);
+  const locked = $derived(lock !== null);
+  /** A wider lock than the agent names what it's held to beside the icon. */
+  const lockLabel = $derived(lock && lock.scope !== "agent" ? (lockName(treeStore.tree, lock) ?? lock.scope) : null);
+  const lockTitle = $derived(
+    lock
+      ? lock.scope === "agent"
+        ? "Locked to this agent. Click to unlock; right-click to lock to its workspace, feature or project"
+        : `Locked to ${lock.scope} “${lockLabel}”: only its agents replace this one. Click to unlock; right-click to change`
+      : lockable
+        ? "Lock: keep this agent when another is selected. Right-click to lock to its workspace, feature or project"
+        : "One pane has to stay unlocked to show selected agents",
+  );
 </script>
 
 <section class="panel" aria-label="Agent {agent.name}">
@@ -71,9 +86,11 @@
       <button
         class="lock"
         class:locked
+        class:scoped={lockLabel !== null}
+        data-lock
         disabled={!locked && !lockable}
-        title={locked ? "Unlock: let selected agents replace this one" : lockable ? "Lock: keep this agent when another is selected" : "One pane has to stay unlocked to show selected agents"}
-        aria-label={locked ? "Unlock pane" : "Lock pane"}
+        title={lockTitle}
+        aria-label={locked ? (lockLabel ? `Unlock pane (locked to ${lock?.scope} ${lockLabel})` : "Unlock pane") : "Lock pane"}
         aria-pressed={locked}
         onclick={onToggleLock}
       >
@@ -81,6 +98,7 @@
           <rect x="3.5" y="7" width="9" height="6.5" rx="1" />
           <path d={locked ? "M5.5 7V5a2.5 2.5 0 0 1 5 0v2" : "M5.5 7V5a2.5 2.5 0 0 1 4.8-1"} />
         </svg>
+        {#if lockLabel}<span class="scope">{lockLabel}</span>{/if}
       </button>
     {/if}
     {#if onClose}
@@ -214,7 +232,21 @@
     background: none;
     border-color: transparent;
   }
+  .lock.scoped {
+    display: flex;
+    gap: 3px;
+    width: auto;
+    max-width: 140px;
+    padding: 0 4px;
+  }
+  .lock .scope {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+  }
   .lock svg {
+    flex: none;
     fill: none;
     stroke: currentColor;
     stroke-width: 1.4;

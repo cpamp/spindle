@@ -5,9 +5,24 @@
   import { treeStore } from "../../state/tree.svelte";
   import { ui, type MenuItem } from "../../state/ui.svelte";
   import AgentPanel from "../agents/AgentPanel.svelte";
-  import { canAddPane, dropPreview, type DockSource } from "./dock";
+  import { canAddPane, centerLocked, dropPreview, type DockSource } from "./dock";
   import { dockDrag } from "./dockDrag.svelte";
-  import { canLock, isSplit, MAX_PANES, measure, moveDivider, selectionTarget, type Divider, type Layout, type Rect, type Side } from "./layout";
+  import {
+    canLock,
+    isSplit,
+    LOCK_SCOPES,
+    lockFor,
+    MAX_PANES,
+    measure,
+    moveDivider,
+    selectionTarget,
+    type Divider,
+    type Layout,
+    type LockScope,
+    type Rect,
+    type Side,
+  } from "./layout";
+  import { lockName } from "./lockName";
 
   const KEY_STEP = 0.02;
 
@@ -25,7 +40,7 @@
 
   const drag = $derived(dockDrag.active);
   const target = $derived(dockDrag.target);
-  const preview = $derived(drag && target ? dropPreview(layout, drag.source, target) : null);
+  const preview = $derived(drag && target ? dropPreview(layout, drag.source, target, treeStore.placeOf) : null);
   /** Moving between panes and along the edges adds room, so they're offered only if that's allowed. */
   const canAdd = $derived(drag ? canAddPane(layout, drag.source) : false);
   /** The pane under the pointer, shown even if dropping here would change nothing. */
@@ -37,7 +52,7 @@
     return Object.entries(measured.panes).find(([, r]) => u >= r.x && u <= r.x + r.w && v >= r.y && v <= r.y + r.h);
   });
   const compassPane = $derived(compassEntry?.[1]);
-  const compassLocked = $derived(layout.panes.some((p) => p.id === compassEntry?.[0] && p.locked));
+  const compassLocked = $derived(drag && compassEntry ? centerLocked(layout, drag.source, compassEntry[0], treeStore.placeOf) : false);
   const compassSide = $derived(target?.kind === "edge" ? target.side : target?.kind === "center" ? "center" : null);
   const guide = $derived.by(() => {
     if (!resizing) return null;
@@ -60,25 +75,40 @@
     if (element.closest("[data-dock-handle]") && !element.closest("button")) dockDrag.begin(event, source, label);
   }
 
+  /** "Lock to …" for each scope, ticking the current one, then "Unlock pane" if it's locked. */
+  function lockItems(index: number): MenuItem[] {
+    const pane = layout.panes[index];
+    const place = pane?.agentId ? treeStore.placeOf(pane.agentId) : undefined;
+    if (!split || !pane || !place) return [];
+    const blocked = !pane.lock && !canLock(layout, index);
+    const items: MenuItem[] = LOCK_SCOPES.map((scope: LockScope) => {
+      const lock = lockFor(place, scope);
+      const name = lock && scope !== "agent" ? lockName(treeStore.tree, lock) : undefined;
+      return {
+        label: `Lock to ${scope}${name ? ` “${name}”` : ""}`,
+        checked: pane.lock?.scope === scope,
+        disabled: blocked || !lock,
+        title: blocked ? "One pane has to stay unlocked" : !lock ? "This agent's workspace isn't in a feature" : undefined,
+        action: () => ui.lockPane(index, scope),
+      };
+    });
+    if (pane.lock) items.push({ label: "Unlock pane", action: () => ui.lockPane(index, null) });
+    return [...items, "separator"];
+  }
+
   function paneMenu(event: MouseEvent, index: number) {
-    if (!(event.target as Element).closest("[data-dock-handle], .empty") || (event.target as Element).closest("button")) return;
+    const element = event.target as Element;
+    // The lock button's own menu is the lock choices; the header's other buttons keep the browser's.
+    if (!element.closest("[data-dock-handle], .empty") || element.closest("button:not([data-lock])")) return;
     event.preventDefault();
+    if (element.closest("[data-lock]")) {
+      ui.menu = { x: event.clientX, y: event.clientY, items: lockItems(index).slice(0, -1) };
+      return;
+    }
     const full = count >= MAX_PANES;
     const title = full ? `A view holds ${MAX_PANES} panes` : undefined;
-    const pane = layout.panes[index];
-    const lockItems: MenuItem[] = split && pane?.agentId
-      ? [
-          {
-            label: pane.locked ? "Unlock pane" : "Lock pane",
-            disabled: !pane.locked && !canLock(layout, index),
-            title: !pane.locked && !canLock(layout, index) ? "One pane has to stay unlocked" : undefined,
-            action: () => ui.toggleLock(index),
-          },
-          "separator",
-        ]
-      : [];
     const items: MenuItem[] = [
-      ...lockItems,
+      ...lockItems(index),
       { label: "Split right", disabled: full, title, action: () => ui.splitFocused("right") },
       { label: "Split down", disabled: full, title, action: () => ui.splitFocused("bottom") },
     ];
@@ -177,7 +207,7 @@
             {agent}
             {focused}
             dockable
-            locked={pane.locked}
+            lock={pane.lock}
             lockable={canLock(layout, index)}
             onToggleLock={split ? () => ui.toggleLock(index) : undefined}
             onClose={split ? () => ui.closePane(index) : undefined}

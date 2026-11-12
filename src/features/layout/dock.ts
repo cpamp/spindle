@@ -12,9 +12,11 @@ import {
   renameLeaf,
   sameShape,
   splitAt,
+  lockAllows,
   withTree,
   type Layout,
   type LayoutNode,
+  type PlaceOf,
   type Rect,
   type Side,
 } from "./layout";
@@ -47,6 +49,17 @@ function resolve(layout: Layout, source: DockSource): DockSource {
   return shown ? { kind: "pane", paneId: shown.id } : source;
 }
 
+/**
+ * Whether the middle of this pane refuses the drag. A locked pane keeps its agent, so another pane
+ * can't swap with it, and only an agent inside its lock can replace it. Docking beside it can.
+ */
+export function centerLocked(layout: Layout, rawSource: DockSource, paneId: string, placeOf?: PlaceOf): boolean {
+  const lock = layout.panes.find((p) => p.id === paneId)?.lock;
+  if (!lock) return false;
+  const source = resolve(layout, rawSource);
+  return source.kind === "pane" || !lockAllows(lock, source.agentId, placeOf);
+}
+
 /** Whether this drag can make room: moving a pane keeps the count, and four is the limit. */
 export function canAddPane(layout: Layout, source: DockSource): boolean {
   return resolve(layout, source).kind === "pane" || layout.panes.length < MAX_PANES;
@@ -77,11 +90,10 @@ function swap(root: LayoutNode, a: string, b: string): LayoutNode {
  * The layout after a drop; `layout` itself if the drop would change nothing or no longer applies
  * (the layout can change under a drag, through a shortcut or a deleted agent).
  */
-export function applyDrop(layout: Layout, rawSource: DockSource, target: DropTarget): Layout {
+export function applyDrop(layout: Layout, rawSource: DockSource, target: DropTarget, placeOf?: PlaceOf): Layout {
   const source = resolve(layout, rawSource);
   if ((target.kind === "center" || target.kind === "edge") && !layout.panes.some((p) => p.id === target.paneId)) return layout;
-  // A locked pane keeps its agent, so nothing can replace it or swap with it. Docking beside it can.
-  if (target.kind === "center" && layout.panes.some((p) => p.id === target.paneId && p.locked)) return layout;
+  if (target.kind === "center" && centerLocked(layout, rawSource, target.paneId, placeOf)) return layout;
 
   if (source.kind === "agent") {
     if (target.kind === "center") {
@@ -115,18 +127,26 @@ export function applyDrop(layout: Layout, rawSource: DockSource, target: DropTar
 }
 
 /** Where the dragged agent would end up. Null if the drop would change nothing. */
-export function dropPreview(layout: Layout, source: DockSource, target: DropTarget): Rect | null {
-  const next = applyDrop(layout, source, target);
+export function dropPreview(layout: Layout, source: DockSource, target: DropTarget, placeOf?: PlaceOf): Rect | null {
+  const next = applyDrop(layout, source, target, placeOf);
   if (next === layout) return null;
   const id = next.panes[next.focused]?.id;
   return (id && measure(next.root).panes[id]) || null;
 }
 
 /** What the pointer at (`x`, `y`), in pixels from the pane area's corner, would dock to. */
-export function dropTargetAt(layout: Layout, source: DockSource, x: number, y: number, width: number, height: number): DropTarget | null {
+export function dropTargetAt(
+  layout: Layout,
+  source: DockSource,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  placeOf?: PlaceOf,
+): DropTarget | null {
   if (width <= 0 || height <= 0 || x < 0 || y < 0 || x > width || y > height) return null;
   const target = findTarget(layout, source, x, y, width, height);
-  return target && applyDrop(layout, source, target) !== layout ? target : null;
+  return target && applyDrop(layout, source, target, placeOf) !== layout ? target : null;
 }
 
 function findTarget(layout: Layout, source: DockSource, x: number, y: number, width: number, height: number): DropTarget | null {

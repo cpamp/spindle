@@ -257,7 +257,7 @@ ui.layout = { root: split tree, panes: [{id, agentId|null}…1–4], focused, la
   never reorders, so docking or resizing changes a terminal's size but never re-attaches it. A divider
   drag shows a guide and applies on release, so a PTY isn't resized on every frame.
 - **Selection.** `ui.select(agent)` focuses the pane that already shows the agent, or replaces the
-  agent in `selectionTarget(layout)`: the focused pane, or the last used unlocked one if it's locked (D63). Clicking or tabbing into a pane focuses it. A clicked workspace stays selected
+  agent in `selectionTarget(layout)`: a pane locked to the agent's workspace, feature or project (narrowest first), else the focused pane, or the last used unlocked one if it's locked (D63). Clicking or tabbing into a pane focuses it. A clicked workspace stays selected
   until an agent or pane is focused again.
 - **Errors.** Command failures → `ui.error` → one error bar. Terminal I/O failures show in the pane's
   terminal. Unhandled promise rejections are caught by a window handler. Startup failures in Rust

@@ -952,6 +952,14 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
     unlocked pane. Lone and empty panes can't be locked.
   - If the only unlocked pane closes, the most recently used pane unlocks. Ctrl+Shift+S's collapse to
     one pane and a deleted agent also unlock. Locks and recency are saved with the layout.
+  - A lock has a scope: the agent (the default, from the icon and Ctrl+Shift+L), or the agent's
+    workspace, feature or project, chosen by right-clicking the icon or from the header's menu. A
+    scoped lock admits any agent inside it, from selection or a sidebar drop, and keeps the pane locked
+    to the same workspace, feature or project as its agent changes. A selected agent goes first to a
+    pane whose scoped lock contains it, even over the focused pane (the narrowest scope, then the most
+    recently used), since otherwise an agent lock would do. Agents outside every scoped lock go to the
+    focused or last used unlocked pane as above. A workspace outside any feature can't be locked by feature. Swapping another pane onto a
+    locked pane is still refused whatever the scope. A wider lock names its target beside the icon.
 - **Alternatives:** Marking one pane as the target, which adds a second "current pane" next to the
   focused one and needs setting up before it does anything.
 - **Reason:** The user's decision: agents being watched shouldn't be replaced by browsing the sidebar.
@@ -1020,3 +1028,18 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   10 s the agent shows idle (its attention badge still says it needs permission) until output
   resumes. A CLI that stops animating during a long tool call would read as idle until it outputs
   again. Thresholds are constants in `notifications/activity.rs`.
+
+### D67. Bundle ConPTY; confirm multi-line pastes without bracketed paste
+- **Decision:** Windows installs Microsoft's `conpty.dll` and `OpenConsole.exe`
+  (`Microsoft.Windows.Console.ConPTY`, `src-tauri/vendor/conpty`) next to the executable through
+  `tauri.windows.conf.json`. portable-pty loads a side-by-side `conpty.dll` in preference to the
+  built-in one. The terminal also holds back a paste that contains a line break while bracketed
+  paste is off, and offers Cancel, Paste as one line, or Paste anyway (`terminal/paste.ts`).
+- **Alternatives:** Always wrap pastes in `ESC[200~`/`ESC[201~` (programs that never asked for it,
+  like PowerShell and `cmd`, would get the markers as text, and Windows 10's ConPTY can't report
+  whether one did); chunk PTY writes (doesn't address the cause).
+- **Reason:** Found on Windows 10. Its built-in ConPTY doesn't forward `DECSET 2004`, so xterm.js
+  never enables bracketed paste. Every line break in a paste reaches Claude Code as Enter, and a
+  pasted stack trace arrived starting midway. Windows 11's built-in ConPTY and the bundled one forward
+  it. The confirmation covers programs that never enable bracketed paste and installs where the
+  bundled files are missing. Refresh with `scripts/update-conpty.sh`.

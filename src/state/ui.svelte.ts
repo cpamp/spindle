@@ -9,6 +9,7 @@ import { parseMode, type DiffMode } from "../features/git/viewMode";
 import { applyDrop, type DockSource, type DropTarget } from "../features/layout/dock";
 import * as panes from "../features/layout/layout";
 import { readStorage, writeStorage } from "./storage";
+import { treeStore } from "./tree.svelte";
 
 /** Phase 3–5 remembered one selected agent; it seeds the first layout. */
 const LEGACY_SELECTED_KEY = "selected-agent";
@@ -35,7 +36,8 @@ export type RenameTarget =
 export type DeleteTarget = RenameTarget;
 
 export type MenuItem =
-  | { label: string; action: () => void; disabled?: boolean; title?: string; danger?: boolean }
+  /** `checked` makes the item one of a set of choices, ticked when true. */
+  | { label: string; action: () => void; disabled?: boolean; title?: string; danger?: boolean; checked?: boolean }
   | "separator";
 
 export interface MenuSpec {
@@ -85,7 +87,7 @@ class UiStore {
   select(agentId: string | null): void {
     this.selectedWorkspaceId = null;
     this.closeReview();
-    this.setLayout(panes.showAgent(this.layout, agentId));
+    this.setLayout(panes.showAgent(this.layout, agentId, treeStore.placeOf));
   }
 
   selectWorkspace(id: string): void {
@@ -159,7 +161,7 @@ class UiStore {
 
   /** Drops a dragged pane or sidebar agent. */
   dock(source: DockSource, target: DropTarget): void {
-    const next = applyDrop(this.layout, source, target);
+    const next = applyDrop(this.layout, source, target, treeStore.placeOf);
     if (next === this.layout) return;
     this.selectedWorkspaceId = null;
     this.setLayout(next);
@@ -180,9 +182,18 @@ class UiStore {
     this.setLayout(panes.toggleSplit(this.layout));
   }
 
-  /** Locks or unlocks a pane; `canLock` says when locking is refused. */
+  /** Locks a pane to its agent, or unlocks it; `canLock` says when locking is refused. */
   toggleLock(index: number): void {
     this.setLayout(panes.toggleLock(this.layout, index));
+  }
+
+  /** Locks a pane to its agent's workspace, feature or project (or the agent itself), or unlocks it with null. */
+  lockPane(index: number, scope: panes.LockScope | null): void {
+    const agentId = this.layout.panes[index]?.agentId;
+    const place = agentId ? treeStore.placeOf(agentId) : undefined;
+    const lock = scope && place ? panes.lockFor(place, scope) : null;
+    if (scope && !lock) return;
+    this.setLayout(panes.setLock(this.layout, index, lock));
   }
 
   closePane(index: number): void {
