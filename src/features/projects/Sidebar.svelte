@@ -3,8 +3,9 @@
   // Right-click (or the ⋯ button) opens a node's menu; repos and workspaces drag between groups.
   import StatusMark from "../../components/StatusMark.svelte";
   import { sessionStore } from "../../state/sessions.svelte";
-  import { openWorkspaceFolder, setRepoProject, setWorkspaceFeature, type Feature, type Repo, type Workspace } from "../../services/projects";
+  import { openWorkspaceFolder, openWorkspaceShell, setRepoProject, setWorkspaceFeature, type Feature, type Repo, type Workspace } from "../../services/projects";
   import { treeStore } from "../../state/tree.svelte";
+  import { settingsStore } from "../../state/settings.svelte";
   import { ui, type MenuItem } from "../../state/ui.svelte";
   import { start, stop } from "../agents/actions";
   import { startOptions } from "../agents/start";
@@ -201,11 +202,20 @@
     const shown = ui.layout.panes.some((p) => p.agentId === agent.id);
     const full = !shown && ui.layout.panes.length >= MAX_PANES;
     const fullReason = full ? `A view holds ${MAX_PANES} panes` : undefined;
+    const shell = (label: string, kind: "terminal" | "powershell"): MenuItem => ({
+      label,
+      disabled: workspace.missing,
+      title: workspace.missing ? `${workspace.path} no longer exists` : workspace.path,
+      action: () => ui.run(() => openWorkspaceShell(workspace.id, kind)),
+    });
     return [
       ...lifecycle,
       "separator",
       { label: "Open to the right", disabled: full, title: fullReason, action: () => ui.openBeside(agent.id, "right") },
       { label: "Open below", disabled: full, title: fullReason, action: () => ui.openBeside(agent.id, "bottom") },
+      "separator",
+      shell("Open terminal", "terminal"),
+      ...(settingsStore.platform.os === "windows" ? [shell("Open PowerShell", "powershell")] : []),
       "separator",
       { label: "Rename…", action: () => ui.open({ kind: "rename", target: { kind: "agent", agent } }) },
       { label: "Edit agent…", action: () => ui.open({ kind: "agent", workspaceId: agent.workspaceId, agent }) },

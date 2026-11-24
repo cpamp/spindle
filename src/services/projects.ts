@@ -99,3 +99,5 @@ export const setWorkspaceFeature = (id: string, featureId: string | null) =>
   invoke<Workspace>("set_workspace_feature", { id, featureId });
 export const deleteWorkspace = (id: string) => invoke<void>("delete_workspace", { id });
 export const openWorkspaceFolder = (id: string) => invoke<void>("open_workspace_folder", { id });
+/** Opens a shell window outside the app in the workspace folder; "powershell" is Windows only. */
+export const openWorkspaceShell = (id: string, kind: "terminal" | "powershell") => invoke<void>("open_workspace_shell", { id, kind });

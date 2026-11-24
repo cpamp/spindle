@@ -2,7 +2,7 @@
 //! sessions. Nothing here touches the disk except creating a new feature's folder; the Git side
 //! of features (their worktrees) lives in `worktrees.rs`.
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -569,16 +569,32 @@ impl SessionManager {
 
     /// Shows the workspace's folder in the OS file browser.
     pub fn open_workspace_folder(&self, id: &str) -> Result<(), SessionError> {
+        let path = self.existing_workspace_dir(id)?;
+        crate::platform::files::open_in_file_browser(&path)
+            .map_err(|e| invalid(&format!("Couldn't open the file browser: {e}")))
+    }
+
+    /// Opens a shell window (outside the app) in the workspace's folder.
+    pub fn open_workspace_shell(
+        &self,
+        id: &str,
+        kind: crate::platform::shell_window::ShellWindow,
+    ) -> Result<(), SessionError> {
+        let path = self.existing_workspace_dir(id)?;
+        crate::platform::shell_window::open_shell_window(&path, kind)
+            .map_err(|e| invalid(&format!("Couldn't open a terminal: {e}")))
+    }
+
+    fn existing_workspace_dir(&self, id: &str) -> Result<PathBuf, SessionError> {
         let workspace = self.workspace(id)?;
-        let path = Path::new(&workspace.path);
+        let path = PathBuf::from(&workspace.path);
         if !path.is_dir() {
             return Err(invalid(&format!(
                 "The folder {} no longer exists.",
                 workspace.path
             )));
         }
-        crate::platform::files::open_in_file_browser(path)
-            .map_err(|e| invalid(&format!("Couldn't open the file browser: {e}")))
+        Ok(path)
     }
 
     /// Forgets the workspace and its agents; the folder stays. Refused while its agents run.

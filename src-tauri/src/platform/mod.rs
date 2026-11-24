@@ -8,3 +8,4 @@ pub mod files;
 pub mod info;
 pub mod ipc;
 pub mod process_tree;
+pub mod shell_window;

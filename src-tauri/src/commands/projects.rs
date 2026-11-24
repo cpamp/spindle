@@ -2,6 +2,7 @@ use super::user_error;
 use crate::agents::SessionManager;
 use crate::agents::hierarchy::{NewProject, NewRepo, NewWorkspace, RepoUpdate, WorkspaceUpdate};
 use crate::domain::{Project, Repo, Tree, Workspace};
+use crate::platform::shell_window::ShellWindow;
 use tauri::State;
 
 type CommandResult<T> = Result<T, String>;
@@ -110,6 +111,14 @@ pub async fn open_workspace_folder(
     id: String,
 ) -> CommandResult<()> {
     manager.open_workspace_folder(&id).map_err(user_error)
+}
+#[tauri::command]
+pub async fn open_workspace_shell(
+    manager: State<'_, SessionManager>,
+    id: String,
+    kind: ShellWindow,
+) -> CommandResult<()> {
+    manager.open_workspace_shell(&id, kind).map_err(user_error)
 }
 #[tauri::command]
 pub async fn delete_workspace(manager: State<'_, SessionManager>, id: String) -> CommandResult<()> {
