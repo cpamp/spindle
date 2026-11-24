@@ -5,6 +5,8 @@ export type Theme = "dark" | "light";
 
 export interface AppSettings {
   worktreeLocation: string | null;
+  /** Where new feature folders go; null is a `features` folder in the home directory. */
+  featureLocation: string | null;
   providerPaths: { claudeCode: string | null; codex: string | null; cursor: string | null };
   terminal: { fontFamily: string; fontSize: number };
   /** `quietSeconds` 0 turns quiet detection off; badges show regardless of `enabled`. */

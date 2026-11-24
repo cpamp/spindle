@@ -129,6 +129,10 @@ select:disabled, input:disabled { opacity: 0.6; }
 .dot.stopping { background: var(--warn); border-color: var(--warn); border-radius: 2px; }
 .dot.exited { background: var(--muted); }
 .dot.failed { background: var(--danger); border-color: var(--danger); border-radius: 1px; transform: rotate(45deg) scale(0.9); }
+/* Busy with a turn: a spinning arc. Reduced motion keeps the (still distinct) open arc, unmoving. */
+.dot.working { width: 10px; height: 10px; border: 2px solid var(--ok); border-top-color: transparent; animation: dot-spin 0.9s linear infinite; }
+@keyframes dot-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .dot.working { animation: none; } }
 
 /* Attention badge: solid for confirmed provider events, dashed outline for fallback signals. */
 .attention {

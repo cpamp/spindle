@@ -1,6 +1,6 @@
 //! Reading a workspace's changes from real repositories, through the session manager like the app
 //! does. Setup uses the same argument-array process boundary as production.
-use agent_organizer_lib::agents::hierarchy::{NewProject, NewWorkspace};
+use agent_organizer_lib::agents::hierarchy::{NewRepo, NewWorkspace};
 use agent_organizer_lib::agents::worktrees::NewWorktree;
 use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
 use agent_organizer_lib::domain::{SessionInfo, Workspace, WorkspaceKind};
@@ -51,10 +51,11 @@ impl Env {
             Box::new(NoEvents),
         );
         let project = manager
-            .create_project(NewProject {
+            .create_repo(NewRepo {
                 name: "Repo".into(),
                 root_path: root.to_string_lossy().into(),
                 add_root_workspace: true,
+                project_id: None,
             })
             .unwrap()
             .id;
@@ -198,7 +199,7 @@ fn renames_need_both_paths() {
 fn linked_worktree(env: &Env, branch: &str) -> Workspace {
     env.manager
         .create_worktree(NewWorktree {
-            project_id: env.project.clone(),
+            repo_id: env.project.clone(),
             feature_id: None,
             name: None,
             branch: branch.into(),
@@ -266,7 +267,7 @@ fn subfolder_workspace_lists_the_whole_repo_with_root_relative_paths() {
     let workspace = env
         .manager
         .create_workspace(NewWorkspace {
-            project_id: env.project.clone(),
+            repo_id: env.project.clone(),
             feature_id: None,
             name: Some("Sub".into()),
             kind: WorkspaceKind::Plain,
@@ -300,7 +301,7 @@ fn not_a_repository_is_none_and_a_missing_folder_is_an_error() {
     let workspace = env
         .manager
         .create_workspace(NewWorkspace {
-            project_id: env.project.clone(),
+            repo_id: env.project.clone(),
             feature_id: None,
             name: Some("Plain".into()),
             kind: WorkspaceKind::Plain,
@@ -658,7 +659,7 @@ fn sides_use_root_relative_paths_in_a_subfolder_workspace() {
     let workspace = env
         .manager
         .create_workspace(NewWorkspace {
-            project_id: env.project.clone(),
+            repo_id: env.project.clone(),
             feature_id: None,
             name: Some("Sub".into()),
             kind: WorkspaceKind::Plain,

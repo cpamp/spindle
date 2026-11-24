@@ -16,7 +16,7 @@ describe("switching tabs", () => {
   });
 
   it("leaves the Git tab for Settings and comes back where it was", () => {
-    const workspace = { id: "w1", projectId: "p1", featureId: null } as Parameters<typeof ui.openReview>[0];
+    const workspace = { id: "w1", repoId: "r1", featureId: null } as Parameters<typeof ui.openReview>[0];
     ui.openReview(workspace);
     ui.openSettings();
     expect(ui.review).toBeNull();

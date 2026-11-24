@@ -8,7 +8,8 @@
   import TerminalView from "../../terminal/TerminalView.svelte";
   import type { PaneLock } from "../layout/layout";
   import { lockName } from "../layout/lockName";
-  import { attentionLabel, dotState, statusLabel } from "../sessions/status";
+  import StatusMark from "../../components/StatusMark.svelte";
+  import { statusLabel } from "../sessions/status";
   import { level, percent, tokens } from "../sessions/usage";
   import { start, stop } from "./actions";
   import { startOptions } from "./start";
@@ -48,10 +49,10 @@
   const lockTitle = $derived(
     lock
       ? lock.scope === "agent"
-        ? "Locked to this agent. Click to unlock; right-click to lock to its workspace, feature or project"
+        ? "Locked to this agent. Click to unlock; right-click to lock to its workspace, feature, repo or project"
         : `Locked to ${lock.scope} “${lockLabel}”: only its agents replace this one. Click to unlock; right-click to change`
       : lockable
-        ? "Lock: keep this agent when another is selected. Right-click to lock to its workspace, feature or project"
+        ? "Lock: keep this agent when another is selected. Right-click to lock to its workspace, feature, repo or project"
         : "One pane has to stay unlocked to show selected agents",
   );
 </script>
@@ -60,14 +61,11 @@
   <!-- `PaneGrid` handles the drag and menu: only it knows the pane, and the Git tab's panel has neither. -->
   <header class:dockable data-dock-handle={dockable ? "" : undefined}>
     {#if dockable}<span class="grip" title="Drag to dock this pane" aria-hidden="true">⠿</span>{/if}
-    <span class="dot {dotState(session)}" aria-hidden="true"></span>
+    <StatusMark {session} {attention} />
     <strong>{agent.name}</strong>
     <span class="meta" title={workspace?.path}>
       {treeStore.providerName(agent.provider)} · {workspace?.name ?? "?"} · {session ? statusLabel(session.status, session.activity) : "stopped"}
     </span>
-    {#if attention}
-      <span class="attention" class:weak={attention.strength !== "hook"} title={attentionLabel(attention)}>!</span>
-    {/if}
     <span class="actions">
     {#if live && session}
       <button disabled={session.status.state === "stopping"} onclick={() => stop(session.id)}>Stop</button>

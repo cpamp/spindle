@@ -1,9 +1,9 @@
 //! Coordinates Git side effects with saved configuration and the agent-start lifecycle lock.
 use super::configuration::{invalid, is_live, name};
-use super::hierarchy::existing_dir;
+use super::hierarchy::{FeatureCreated, NewFeature, existing_dir, folder_name, folder_slug};
 use super::session_manager::lock;
 use super::{SessionError, SessionManager};
-use crate::domain::{SessionInfo, Workspace, WorkspaceKind};
+use crate::domain::{Feature, Repo, SessionInfo, Workspace, WorkspaceKind};
 use crate::git::changes::{FilePatch, FileSides, WorkspaceChanges};
 use crate::git::{self, Git, Repository, Status, Worktree};
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use std::sync::{
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewWorktree {
-    pub project_id: String,
+    pub repo_id: String,
     pub feature_id: Option<String>,
     pub name: Option<String>,
     pub branch: String,
@@ -28,7 +28,7 @@ pub struct NewWorktree {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportWorktree {
-    pub project_id: String,
+    pub repo_id: String,
     pub feature_id: Option<String>,
     pub path: String,
     pub name: Option<String>,
@@ -107,20 +107,20 @@ impl Drop for GitBusy<'_> {
 }
 
 impl SessionManager {
-    fn project_repo(&self, id: &str) -> Result<Git, SessionError> {
-        let project = self.project(id)?;
-        Git::detect(Path::new(&project.root_path))?
-            .ok_or_else(|| invalid("This project is not a Git repository."))
+    fn repo_git_at(&self, id: &str) -> Result<Git, SessionError> {
+        let repo = self.repo(id)?;
+        Git::detect(Path::new(&repo.root_path))?
+            .ok_or_else(|| invalid("This repo is not a Git repository."))
     }
-    pub fn project_git(&self, id: &str) -> Result<Option<Repository>, SessionError> {
+    pub fn repo_git(&self, id: &str) -> Result<Option<Repository>, SessionError> {
         let _lifecycle = lock(&self.inner.lifecycle);
-        let project = self.project(id)?;
-        if !Path::new(&project.root_path).is_dir() {
+        let saved = self.repo(id)?;
+        if !Path::new(&saved.root_path).is_dir() {
             return Err(invalid(
-                "The project folder is missing. Restore it or edit the project root.",
+                "The repo folder is missing. Restore it or edit the repo root.",
             ));
         }
-        let Some(repo) = Git::detect(Path::new(&project.root_path))? else {
+        let Some(repo) = Git::detect(Path::new(&saved.root_path))? else {
             return Ok(None);
         };
         let default_location = self
@@ -194,10 +194,10 @@ impl SessionManager {
         let repo = self.workspace_toplevel(id)?;
         let here = repo.root().to_string_lossy();
         let worktrees = repo.worktrees()?;
-        let saved = self
-            .inner
-            .store
-            .workspaces_in_project(&self.workspace(id)?.project_id)?;
+        let saved = match self.workspace(id)?.repo_id {
+            Some(repo_id) => self.inner.store.workspaces_in_repo(&repo_id)?,
+            None => Vec::new(),
+        };
         Ok(repo
             .branches()?
             .into_iter()
@@ -378,7 +378,7 @@ impl SessionManager {
     }
     fn save_worktree(
         &self,
-        project_id: String,
+        repo_id: String,
         feature_id: Option<String>,
         path: String,
         label: Option<String>,
@@ -386,7 +386,7 @@ impl SessionManager {
     ) -> Result<Workspace, SessionError> {
         let workspace = Workspace {
             id: uuid::Uuid::new_v4().to_string(),
-            project_id,
+            repo_id: Some(repo_id),
             feature_id,
             name: name(
                 label
@@ -410,8 +410,8 @@ impl SessionManager {
     }
     pub fn create_worktree(&self, request: NewWorktree) -> Result<Workspace, SessionError> {
         let _lifecycle = lock(&self.inner.lifecycle);
-        let repo = self.project_repo(&request.project_id)?;
-        let feature = self.feature_in(&request.project_id, request.feature_id)?;
+        let repo = self.repo_git_at(&request.repo_id)?;
+        let feature = self.feature_for(&self.repo(&request.repo_id)?, request.feature_id)?;
         repo.validate_branch(&request.branch)?;
         let base = self
             .inner
@@ -439,7 +439,7 @@ impl SessionManager {
             .join(destination.file_name().unwrap())
             .to_string_lossy()
             .into_owned();
-        self.check_path_free(&request.project_id, &path, None)?;
+        self.check_path_free(&request.repo_id, &path, None)?;
         repo.add(
             &path,
             &request.branch,
@@ -447,35 +447,27 @@ impl SessionManager {
             request.base_branch.as_deref(),
         )?;
         // Never erase newly created files on a database error. They can be imported again.
-        self.save_worktree(request.project_id, feature, path.clone(), request.name, Some(request.branch))
+        self.save_worktree(request.repo_id, feature, path.clone(), request.name, Some(request.branch))
             .map_err(|e| invalid(&format!("Git created '{path}', but saving the workspace failed: {e}. Import the existing worktree to recover.")))
     }
     pub fn import_worktree(&self, request: ImportWorktree) -> Result<Workspace, SessionError> {
         let _lifecycle = lock(&self.inner.lifecycle);
-        let repo = self.project_repo(&request.project_id)?;
-        let feature = self.feature_in(&request.project_id, request.feature_id)?;
+        let repo = self.repo_git_at(&request.repo_id)?;
+        let feature = self.feature_for(&self.repo(&request.repo_id)?, request.feature_id)?;
         let path = existing_dir(&request.path)?;
         let entry = repo
             .worktrees()?
             .into_iter()
             .find(|w| git::same_path(&w.path, &path))
-            .ok_or_else(|| invalid("This folder is not a registered worktree of this project."))?;
+            .ok_or_else(|| invalid("This folder is not a registered worktree of this repo."))?;
         if entry.main || entry.bare {
-            return Err(invalid(
-                "Add the main repository as a project root workspace.",
-            ));
+            return Err(invalid("Add the main repository as a repo root workspace."));
         }
-        self.check_path_free(&request.project_id, &path, None)?;
-        self.save_worktree(
-            request.project_id,
-            feature,
-            path,
-            request.name,
-            entry.branch,
-        )
+        self.check_path_free(&request.repo_id, &path, None)?;
+        self.save_worktree(request.repo_id, feature, path, request.name, entry.branch)
     }
     fn live_sessions_in(&self, path: &str) -> Vec<SessionInfo> {
-        // Include aliases saved under other projects, and legacy sessions without an agent ID.
+        // Include aliases saved under other repos, and legacy sessions without an agent ID.
         let target = Path::new(path)
             .canonicalize()
             .unwrap_or_else(|_| path.into());
@@ -504,7 +496,7 @@ impl SessionManager {
         if workspace.kind != WorkspaceKind::Worktree {
             return Err(invalid("Only linked worktrees can be removed from disk."));
         }
-        let repo = self.project_repo(&workspace.project_id)?;
+        let repo = self.repo_git_at(workspace.repo_id.as_deref().unwrap_or_default())?;
         let entry = repo.worktrees()?.into_iter().find(|w| git::same_path(&w.path, &workspace.path))
             .ok_or_else(|| invalid("This worktree is no longer registered. Forget its saved workspace if no longer needed."))?;
         if entry.main || entry.bare {
@@ -555,7 +547,7 @@ impl SessionManager {
             ));
         }
         let workspace = self.workspace(&current.workspace_id)?;
-        let repo = self.project_repo(&workspace.project_id)?;
+        let repo = self.repo_git_at(workspace.repo_id.as_deref().unwrap_or_default())?;
         let agents = self.inner.store.agents_in_workspace(&workspace.id)?;
         let finished = self.sessions_of(&agents.iter().map(|a| a.id.as_str()).collect());
         repo.remove(&workspace.path, request.confirm_changes)?;
@@ -581,11 +573,11 @@ impl SessionManager {
     /// Explicit user request only. Check the reviewed missing registrations again before prune.
     pub fn prune_worktrees(
         &self,
-        project_id: &str,
+        repo_id: &str,
         expected_paths: Vec<String>,
     ) -> Result<(), SessionError> {
         let _lifecycle = lock(&self.inner.lifecycle);
-        let repo = self.project_repo(project_id)?;
+        let repo = self.repo_git_at(repo_id)?;
         let entries = repo.worktrees()?;
         let missing: Vec<_> = entries
             .iter()
@@ -603,5 +595,140 @@ impl SessionManager {
         repo.prune()?;
         // Saved workspaces remain visible and missing until explicitly forgotten.
         Ok(())
+    }
+
+    /// Creates a feature and its folder, then a worktree on its branch in each chosen repo.
+    /// A repo that fails is reported, not fatal: the feature exists and the repo can be added again.
+    pub fn create_feature(&self, request: NewFeature) -> Result<FeatureCreated, SessionError> {
+        let _lifecycle = lock(&self.inner.lifecycle);
+        let repos = request
+            .repo_ids
+            .iter()
+            .map(|id| self.repo(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        if repos
+            .iter()
+            .any(|r| r.project_id.as_deref() != Some(request.project_id.as_str()))
+        {
+            return Err(invalid(
+                "A feature can only cover repos of its own project.",
+            ));
+        }
+        let feature = self.save_feature(
+            &request.project_id,
+            &request.name,
+            &request.branch,
+            request.folder,
+        )?;
+        let warnings = repos
+            .iter()
+            .filter_map(|repo| {
+                self.join_feature(&feature, repo)
+                    .err()
+                    .map(|e| format!("{}: {e}", repo.name))
+            })
+            .collect();
+        Ok(FeatureCreated { feature, warnings })
+    }
+
+    /// Adds a repo of the feature's project to it (see `join_feature`).
+    pub fn add_repo_to_feature(
+        &self,
+        feature_id: &str,
+        repo_id: &str,
+    ) -> Result<Workspace, SessionError> {
+        let _lifecycle = lock(&self.inner.lifecycle);
+        let feature = self.feature(feature_id)?;
+        let repo = self.repo(repo_id)?;
+        if repo.project_id.as_deref() != Some(feature.project_id.as_str()) {
+            return Err(invalid(
+                "Move the repo into the feature's project before adding it to the feature.",
+            ));
+        }
+        self.join_feature(&feature, &repo)
+    }
+
+    /// The repo's workspace on the feature's branch, put in the feature: a saved one if there is
+    /// one, else an existing worktree of that branch (imported), else a new worktree in the
+    /// feature folder, on the branch if it exists or else a new branch from the repo's default.
+    /// Call with `lifecycle` held.
+    fn join_feature(
+        &self,
+        feature: &Feature,
+        saved_repo: &Repo,
+    ) -> Result<Workspace, SessionError> {
+        let saved = self.inner.store.workspaces_in_repo(&saved_repo.id)?;
+        if let Some(existing) = saved.iter().find(|w| {
+            w.kind == WorkspaceKind::Worktree && w.branch.as_deref() == Some(&*feature.branch)
+        }) {
+            if existing.feature_id.as_deref() == Some(&*feature.id) {
+                return Err(invalid("This repo is already in the feature."));
+            }
+            let mut workspace = existing.clone();
+            workspace.feature_id = Some(feature.id.clone());
+            self.inner.store.update_workspace(&workspace)?;
+            return Ok(workspace);
+        }
+        let repo = self.repo_git_at(&saved_repo.id)?;
+        repo.validate_branch(&feature.branch)?;
+        if let Some(entry) = repo
+            .worktrees()?
+            .into_iter()
+            .find(|w| w.branch.as_deref() == Some(&*feature.branch) && !w.missing)
+        {
+            if entry.main || entry.bare {
+                return Err(SessionError::Configuration(format!(
+                    "'{}' is checked out in the repo root. Switch the root to another branch first.",
+                    feature.branch
+                )));
+            }
+            if let Some(existing) = saved.iter().find(|w| git::same_path(&w.path, &entry.path)) {
+                let mut workspace = existing.clone();
+                workspace.feature_id = Some(feature.id.clone());
+                workspace.branch = Some(feature.branch.clone());
+                self.inner.store.update_workspace(&workspace)?;
+                return Ok(workspace);
+            }
+            let path = existing_dir(&entry.path)?;
+            return self.save_worktree(
+                saved_repo.id.clone(),
+                Some(feature.id.clone()),
+                path,
+                Some(saved_repo.name.clone()),
+                entry.branch,
+            );
+        }
+        let folder = Path::new(&feature.folder);
+        if !folder.is_dir() {
+            return Err(invalid(
+                "The feature folder is missing. Restore it, or create the feature again.",
+            ));
+        }
+        let base = folder_slug(&folder_name(&saved_repo.root_path));
+        let destination = (1..)
+            .map(|n| match n {
+                1 => folder.join(&base),
+                n => folder.join(format!("{base}-{n}")),
+            })
+            .find(|p| !p.exists())
+            .expect("some suffix is free");
+        let path = destination.to_string_lossy().into_owned();
+        self.check_path_free(&saved_repo.id, &path, None)?;
+        let branches = repo.branches()?;
+        let exists = branches.contains(&feature.branch);
+        // A deleted default branch falls back to whichever is checked out, as in the dialog.
+        let base_branch = saved_repo
+            .default_branch
+            .as_deref()
+            .filter(|b| !exists && branches.iter().any(|x| x == b));
+        repo.add(&path, &feature.branch, !exists, base_branch)?;
+        self.save_worktree(
+            saved_repo.id.clone(),
+            Some(feature.id.clone()),
+            path.clone(),
+            Some(saved_repo.name.clone()),
+            Some(feature.branch.clone()),
+        )
+        .map_err(|e| invalid(&format!("Git created '{path}', but saving the workspace failed: {e}. Import the existing worktree to recover.")))
     }
 }

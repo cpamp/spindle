@@ -1,5 +1,6 @@
 use super::user_error;
 use crate::agents::SessionManager;
+use crate::agents::hierarchy::{FeatureCreated, NewFeature};
 use crate::agents::worktrees::{
     BranchChoice, GitOperation, GuardedAction, ImportWorktree, NewWorktree, RemovalPreview,
     RemovalResult, RemoveWorktree,
@@ -19,8 +20,15 @@ macro_rules! git_command {
         }
     };
 }
-git_command!(project_git(id: String) -> Option<Repository>, |m| m
-    .project_git(&id));
+git_command!(repo_git(id: String) -> Option<Repository>, |m| m
+    .repo_git(&id));
+// Features create worktrees, so they run Git; each repo's failure comes back as a warning.
+git_command!(create_feature(request: NewFeature) -> FeatureCreated, |m| m
+    .create_feature(request));
+git_command!(
+    add_repo_to_feature(feature_id: String, repo_id: String) -> Workspace,
+    |m| m.add_repo_to_feature(&feature_id, &repo_id)
+);
 git_command!(workspace_git(id: String) -> Option<Status>, |m| m
     .workspace_git(&id));
 git_command!(
@@ -62,8 +70,8 @@ git_command!(
     |m| m.remove_worktree(request)
 );
 git_command!(
-    prune_worktrees(project_id: String, expected_paths: Vec<String>) -> (),
-    |m| m.prune_worktrees(&project_id, expected_paths)
+    prune_worktrees(repo_id: String, expected_paths: Vec<String>) -> (),
+    |m| m.prune_worktrees(&repo_id, expected_paths)
 );
 
 git_command!(fetch(id: String) -> (), |m| m.fetch(&id));

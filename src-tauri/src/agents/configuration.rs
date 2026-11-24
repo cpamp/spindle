@@ -277,8 +277,16 @@ impl SessionManager {
         {
             return Err(invalid("Enter a full path for the worktree base folder."));
         }
+        let feature_location = path(settings.feature_location);
+        if feature_location
+            .as_ref()
+            .is_some_and(|p| !std::path::Path::new(p).is_absolute())
+        {
+            return Err(invalid("Enter a full path for the feature base folder."));
+        }
         let settings = AppSettings {
             worktree_location,
+            feature_location,
             provider_paths: ProviderSettings {
                 claude_code: path(settings.provider_paths.claude_code),
                 codex: path(settings.provider_paths.codex),

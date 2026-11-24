@@ -1043,3 +1043,26 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   pasted stack trace arrived starting midway. Windows 11's built-in ConPTY and the bundled one forward
   it. The confirmation covers programs that never enable bracketed paste and installs where the
   bundled files are missing. Refresh with `scripts/update-conpty.sh`.
+
+### D68. Projects group repos; features span a project's repos
+- **Decision:** What was a project (one root folder) is now a **repo**. A new **project** is a named
+  group of repos, which may also sit outside any project. **Features** moved from repos to projects:
+  a feature is one branch plus a folder. Creating one (or adding a repo to it) puts a worktree of
+  each chosen repo on that branch into the folder: the repo's saved worktree on the branch if it has
+  one, else an existing Git worktree of the branch (imported), else a new one, checking the branch
+  out or creating it from the repo's default branch. A repo that fails is reported, and the feature
+  is kept. The folder is a `feature` workspace with no repo, so feature-level agents are ordinary
+  agents that see every repo of the feature. Migration 0003 renames `projects` to `repos`, drops
+  the old per-repo features (their workspaces stay, ungrouped), and keeps every ID, so a saved pane
+  lock on a "project" becomes a repo lock on load. Pane locks gain a `repo` scope.
+- **Rules:** a repo's workspace joins only features of the repo's project; moving a repo to another
+  project (or out of one) takes its workspaces out of the old features. Deleting a feature or project
+  forgets its folders' agents (refused while they run) and leaves repos, worktrees and files alone.
+  Migrations now run with foreign keys off, so a table rebuild doesn't cascade, and must pass
+  `PRAGMA foreign_key_check`.
+- **Alternatives:** features matched by branch name across repos with no record (breaks on
+  slightly different names, and can't hold a repo before its branch exists); a feature that groups
+  repos rather than workspaces (a feature is the work on one branch, which lives in worktrees);
+  dropping workspaces as a level (a repo still needs several working directories).
+- **Reason:** Per-repo features weren't used. Work for one customer or product spans repos, and an
+  agent that sees all of a feature's worktrees side by side needs a shared parent folder.

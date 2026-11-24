@@ -3,6 +3,7 @@ import { getPlatformInfo, getSettings, setSettings, type AppSettings, type Platf
 /** Shown until the backend's settings (and its per-OS defaults) load. */
 const PLACEHOLDER: AppSettings = {
   worktreeLocation: null,
+  featureLocation: null,
   providerPaths: { claudeCode: null, codex: null, cursor: null },
   terminal: { fontFamily: "monospace", fontSize: 13 },
   notifications: { enabled: true, bell: true, quietSeconds: 20 },

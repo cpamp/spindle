@@ -2,7 +2,7 @@
 
 import { SvelteSet } from "svelte/reactivity";
 import type { Agent } from "../services/agents";
-import type { Feature, Project, Workspace } from "../services/projects";
+import type { Feature, Project, Repo, Workspace } from "../services/projects";
 import { errorMessage } from "../services/sessions";
 import { reconcileReview, type Review } from "../features/git/workspaceList";
 import { parseMode, type DiffMode } from "../features/git/viewMode";
@@ -18,18 +18,21 @@ const COLLAPSED_KEY = "collapsed-nodes";
 const DIFF_MODE_KEY = "diff-mode";
 
 export type DialogSpec =
-  | { kind: "project"; project?: Project }
-  | { kind: "feature"; projectId: string; feature?: Feature }
-  | { kind: "workspace"; projectId: string; featureId: string | null; workspace?: Workspace }
+  | { kind: "project" }
+  | { kind: "repo"; repo?: Repo; projectId?: string | null }
+  | { kind: "feature"; projectId: string; repoIds?: string[] }
+  | { kind: "add-to-feature"; feature: Feature; repo: Repo }
+  | { kind: "workspace"; repoId: string; featureId: string | null; workspace?: Workspace }
   | { kind: "agent"; workspaceId: string; agent?: Agent }
   | { kind: "rename"; target: RenameTarget }
   | { kind: "delete"; target: DeleteTarget }
   | { kind: "remove-worktree"; workspace: Workspace }
-  | { kind: "prune-worktrees"; projectId: string; paths: string[] }
+  | { kind: "prune-worktrees"; repoId: string; paths: string[] }
   | { kind: "shortcuts" };
 
 export type RenameTarget =
   | { kind: "project"; project: Project }
+  | { kind: "repo"; repo: Repo }
   | { kind: "feature"; feature: Feature }
   | { kind: "workspace"; workspace: Workspace }
   | { kind: "agent"; agent: Agent };
@@ -98,7 +101,9 @@ class UiStore {
   openReview(workspace: Workspace): void {
     this.selectedWorkspaceId = null;
     this.settingsOpen = false;
-    this.reveal([workspace.projectId, workspace.featureId]);
+    // The Git tab shows workspaces by repo, the Agents tab by feature: both paths open.
+    const { project, repo } = treeStore.ancestorsOf(workspace);
+    this.reveal([project, repo, ...treeStore.pathTo(workspace)]);
     this.review = { workspaceId: workspace.id, agentId: null };
   }
 
@@ -187,7 +192,7 @@ class UiStore {
     this.setLayout(panes.toggleLock(this.layout, index));
   }
 
-  /** Locks a pane to its agent's workspace, feature or project (or the agent itself), or unlocks it with null. */
+  /** Locks a pane to its agent's workspace, feature, repo or project (or the agent itself), or unlocks it with null. */
   lockPane(index: number, scope: panes.LockScope | null): void {
     const agentId = this.layout.panes[index]?.agentId;
     const place = agentId ? treeStore.placeOf(agentId) : undefined;
@@ -198,6 +203,12 @@ class UiStore {
 
   closePane(index: number): void {
     this.setLayout(panes.closePane(this.layout, index));
+  }
+
+  /** Before projects grouped repos, a "project" lock held what is now a repo (same ID): relabel it. */
+  upgradeProjectLocks(repoIds: ReadonlySet<string>): void {
+    const next = panes.upgradeProjectLocks(this.layout, repoIds);
+    if (next !== this.layout) this.setLayout(next);
   }
 
   /** Empties panes whose agent was deleted. */

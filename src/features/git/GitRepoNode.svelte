@@ -1,24 +1,26 @@
 <script lang="ts">
-  // One project in the Git tab's tree. It only asks Git about its workspaces while expanded, so
-  // collapsing a project also stops the status calls it costs on every refresh.
-  import { fetch as fetchRemote, projectGit, workspaceGit, type Repository } from "../../services/git";
+  // One repo in the Git tab's tree, with all its workspaces (those in features too). It only asks
+  // Git about them while expanded, so collapsing a repo also stops the status calls it costs.
+  import { fetch as fetchRemote, repoGit, workspaceGit, type Repository } from "../../services/git";
+  import type { Repo } from "../../services/projects";
   import { errorMessage } from "../../services/sessions";
   import { gitStore } from "../../state/git.svelte";
   import { ui } from "../../state/ui.svelte";
-  import type { ProjectNode, WorkspaceNode } from "../projects/tree";
+  import type { WorkspaceNode } from "../projects/tree";
   import { coalesce, refreshWorkspace, watchWorkspace } from "./refresh";
   import { fetchTargets, workspaceDetail, type WorkspaceStatus } from "./workspaceList";
 
-  let { node, selectedWorkspaceId }: { node: ProjectNode; selectedWorkspaceId: string | null } = $props();
+  let { repo, nodes, depth, selectedWorkspaceId }: { repo: Repo; nodes: WorkspaceNode[]; depth: number; selectedWorkspaceId: string | null } =
+    $props();
 
   let statuses = $state<Record<string, WorkspaceStatus>>({});
   let repository = $state<Repository | null>(null);
   let fetching = $state(false);
 
-  const projectId = $derived(node.project.id);
-  const open = $derived(!ui.collapsed.has(projectId));
-  const hasChildren = $derived(node.features.length + node.workspaces.length > 0);
-  const workspaces = $derived([...node.features.flatMap((f) => f.workspaces), ...node.workspaces].map((w) => w.workspace));
+  const repoId = $derived(repo.id);
+  const open = $derived(!ui.collapsed.has(repoId));
+  const hasChildren = $derived(nodes.length > 0);
+  const workspaces = $derived(nodes.map((w) => w.workspace));
   /** A string, so a tree refresh with the same contents doesn't restart every watcher below. */
   const ids = $derived(open ? workspaces.map((w) => w.id).join("\n") : "");
   const targets = $derived(fetchTargets(workspaces, statuses, repository));
@@ -26,7 +28,7 @@
   const fetchBusy = $derived(fetching || gitStore.operations.some((op) => workspaces.some((w) => w.id === op.workspaceId)));
   const controls = $derived(gitStore.reviewControls?.workspaceId === selectedWorkspaceId ? gitStore.reviewControls : null);
 
-  async function fetchProject() {
+  async function fetchRepo() {
     fetching = true;
     const failures: string[] = [];
     for (const target of targets) {
@@ -40,14 +42,14 @@
 
   $effect(() => {
     if (!ids) return;
-    const project = projectId;
+    const id = repoId;
     // Late answers from a superseded request are discarded (D34), and all of them after cleanup.
     let stopped = false;
     const versions: Record<string, number> = {};
     let repositoryVersion = 0;
     const loadRepository = coalesce(async () => {
       const version = ++repositoryVersion;
-      const result = await projectGit(project).catch(() => null);
+      const result = await repoGit(id).catch(() => null);
       if (!stopped && version === repositoryVersion) repository = result;
     });
     const load = async (id: string) => {
@@ -87,7 +89,6 @@
         <span class="chevron empty" aria-hidden="true">▸</span>
         <span class="text">
           <span class="line">
-            <span class="icon" aria-hidden="true">{workspace.kind === "main" ? "⌂" : "▫"}</span>
             <span class="label" class:missing={workspace.missing}>{workspace.name}</span>
             {#if agents.length}
               {@const names = agents.map((a) => a.agent.name).join(", ")}
@@ -108,48 +109,29 @@
 {/snippet}
 
 <li>
-  <div class="row project" style:--depth={0}>
-    <button class="node" onclick={() => ui.toggle(projectId)} title={node.project.rootPath} aria-expanded={open}>
-      {@render toggle(projectId, hasChildren)}
-      <span class="label">{node.project.name}</span>
+  <div class="row repo" class:top={depth === 0} style:--depth={depth}>
+    <button class="node" onclick={() => ui.toggle(repoId)} title={repo.rootPath} aria-expanded={open}>
+      {@render toggle(repoId, hasChildren)}
+      <span class="label">{repo.name}</span>
     </button>
     {#if open}
       <span class="actions">
         {#if missing.length}
-          <button class="icon-button warn" title="{missing.length} externally deleted worktree(s) detected. Saved workspaces are kept. Review stale worktrees…" aria-label="Review stale worktrees" onclick={() => ui.open({ kind: "prune-worktrees", projectId, paths: missing.map((w) => w.path) })}>{@render icon("M8 2l6.5 12h-13zM8 6.5v3.5M8 12v.5")}</button>
+          <button class="icon-button warn" title="{missing.length} externally deleted worktree(s) detected. Saved workspaces are kept. Review stale worktrees…" aria-label="Review stale worktrees" onclick={() => ui.open({ kind: "prune-worktrees", repoId, paths: missing.map((w) => w.path) })}>{@render icon("M8 2l6.5 12h-13zM8 6.5v3.5M8 12v.5")}</button>
         {/if}
         {#if targets.length}
-          <button class="icon-button" disabled={fetchBusy} title={fetching ? "Fetching…" : "Fetch this project"} aria-label="Fetch this project" onclick={() => void fetchProject()}>{@render icon("M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 1.5v3h-3")}</button>
+          <button class="icon-button" disabled={fetchBusy} title={fetching ? "Fetching…" : "Fetch this repo"} aria-label="Fetch this repo" onclick={() => void fetchRepo()}>{@render icon("M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 1.5v3h-3")}</button>
         {/if}
       </span>
     {/if}
   </div>
   {#if open}
     <ul>
-      {#each node.features as featureNode (featureNode.feature.id)}
-        {@const { feature } = featureNode}
-        <li>
-          <div class="row" style:--depth={1}>
-            <button class="node" onclick={() => ui.toggle(feature.id)} aria-expanded={!ui.collapsed.has(feature.id)}>
-              {@render toggle(feature.id, featureNode.workspaces.length > 0)}
-              <span class="icon" aria-hidden="true">◇</span>
-              <span class="label">{feature.name}</span>
-            </button>
-          </div>
-          {#if !ui.collapsed.has(feature.id)}
-            <ul>
-              {#each featureNode.workspaces as workspaceNode (workspaceNode.workspace.id)}
-                {@render workspaceRow(workspaceNode, 2)}
-              {/each}
-            </ul>
-          {/if}
-        </li>
-      {/each}
-      {#each node.workspaces as workspaceNode (workspaceNode.workspace.id)}
-        {@render workspaceRow(workspaceNode, 1)}
+      {#each nodes as workspaceNode (workspaceNode.workspace.id)}
+        {@render workspaceRow(workspaceNode, depth + 1)}
       {/each}
       {#if !hasChildren}
-        <li class="row placeholder" style:--depth={1}>No workspaces.</li>
+        <li class="row placeholder" style:--depth={depth + 1}>No workspaces.</li>
       {/if}
     </ul>
   {/if}
@@ -198,7 +180,7 @@
   .node:hover:not(:disabled) {
     background: none;
   }
-  .project .label {
+  .repo.top .label {
     font-weight: 600;
   }
   .text {
@@ -247,12 +229,6 @@
   }
   .chevron.empty {
     visibility: hidden;
-  }
-  .icon {
-    flex: none;
-    width: 12px;
-    color: var(--muted);
-    text-align: center;
   }
   .actions {
     display: flex;

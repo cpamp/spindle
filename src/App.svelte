@@ -9,8 +9,10 @@
   import { matchShortcut, stepAgent, type ShortcutAction } from "./features/shortcuts/shortcuts";
   import ShortcutsDialog from "./features/shortcuts/ShortcutsDialog.svelte";
   import DeleteDialog from "./features/projects/DeleteDialog.svelte";
+  import AddToFeatureDialog from "./features/projects/AddToFeatureDialog.svelte";
   import FeatureDialog from "./features/projects/FeatureDialog.svelte";
   import ProjectDialog from "./features/projects/ProjectDialog.svelte";
+  import RepoDialog from "./features/projects/RepoDialog.svelte";
   import RenameDialog from "./features/projects/RenameDialog.svelte";
   import Sidebar from "./features/projects/Sidebar.svelte";
   import SettingsView from "./features/settings/SettingsView.svelte";
@@ -91,9 +93,10 @@
     });
   });
 
-  // Panes showing an agent or workspace that was deleted (here or with its project) become empty.
+  // Panes showing an agent or workspace that was deleted (here or with its repo) become empty.
   $effect(() => {
     if (!treeStore.loaded) return;
+    ui.upgradeProjectLocks(new Set(treeStore.tree.repos.map((r) => r.id)));
     const agents = new Set(treeStore.tree.agents.map((a) => a.id));
     ui.forgetMissingAgents(agents);
     ui.forgetMissingReview(new Set(treeStore.tree.workspaces.map((w) => w.id)), agents);
@@ -108,7 +111,7 @@
     const agent = treeStore.tree.agents.find((a) => a.id === agentId);
     const workspace = treeStore.tree.workspaces.find((w) => w.id === agent?.workspaceId);
     if (!agent || !workspace) return;
-    ui.reveal([workspace.projectId, workspace.featureId, workspace.id]);
+    ui.reveal(treeStore.pathTo(workspace));
     ui.select(agent.id);
     windowFocused = document.hasFocus() || windowFocused;
   }
@@ -291,14 +294,16 @@
 {#if ui.dialog}
   {@const d = ui.dialog}
   {#key d}
-    {#if d.kind === "project"}<ProjectDialog project={d.project} />
-    {:else if d.kind === "feature"}<FeatureDialog projectId={d.projectId} feature={d.feature} />
-    {:else if d.kind === "workspace"}<WorkspaceDialog projectId={d.projectId} featureId={d.featureId} workspace={d.workspace} />
+    {#if d.kind === "project"}<ProjectDialog />
+    {:else if d.kind === "repo"}<RepoDialog repo={d.repo} projectId={d.projectId} />
+    {:else if d.kind === "feature"}<FeatureDialog projectId={d.projectId} repoIds={d.repoIds} />
+    {:else if d.kind === "add-to-feature"}<AddToFeatureDialog feature={d.feature} repo={d.repo} />
+    {:else if d.kind === "workspace"}<WorkspaceDialog repoId={d.repoId} featureId={d.featureId} workspace={d.workspace} />
     {:else if d.kind === "agent"}<AgentDialog workspaceId={d.workspaceId} agent={d.agent} />
     {:else if d.kind === "rename"}<RenameDialog target={d.target} />
     {:else if d.kind === "delete"}<DeleteDialog target={d.target} />
     {:else if d.kind === "remove-worktree"}<RemoveWorktreeDialog workspace={d.workspace} />
-    {:else if d.kind === "prune-worktrees"}<PruneDialog projectId={d.projectId} paths={d.paths} />
+    {:else if d.kind === "prune-worktrees"}<PruneDialog repoId={d.repoId} paths={d.paths} />
     {:else if d.kind === "shortcuts"}<ShortcutsDialog />
     {/if}
   {/key}

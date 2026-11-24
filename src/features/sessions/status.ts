@@ -1,12 +1,16 @@
 import type { Activity, Attention, SessionInfo, SessionStatus } from "../../services/sessions";
 
-/** Status dot classes: shape and colour differ, so they read without relying on colour alone. */
-export type DotState = "stopped" | "running" | "idle" | "stopping" | "exited" | "failed";
+/**
+ * Status dot classes: shape and colour differ, so they read without relying on colour alone.
+ * `working` is a spinner; `running` (filled) is a live agent whose activity isn't known.
+ */
+export type DotState = "stopped" | "running" | "working" | "idle" | "stopping" | "exited" | "failed";
 
 export function dotState(session: SessionInfo | undefined): DotState {
   if (!session) return "stopped";
   const { status } = session;
   if (status.state === "running" && session.activity === "idle") return "idle";
+  if (status.state === "running" && session.activity === "working") return "working";
   if (status.state !== "exited") return status.state;
   if (status.stopped) return "stopped";
   return status.code === 0 ? "exited" : "failed";

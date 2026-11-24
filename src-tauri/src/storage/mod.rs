@@ -1,4 +1,4 @@
-//! SQLite persistence for saved configuration: projects, features, workspaces, agents and app
+//! SQLite persistence for saved configuration: projects, repos, features, workspaces, agents and app
 //! settings (Spec §4). Running sessions live in memory only and are never written here.
 
 mod repository;
@@ -6,13 +6,14 @@ mod repository;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// Applied in order; `PRAGMA user_version` records how many have run. Never edit a shipped
 /// migration: append a new one.
 const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_initial.sql"),
     include_str!("migrations/0002_project_default_branch.sql"),
+    include_str!("migrations/0003_projects_repos.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -77,20 +78,41 @@ fn schema_version(conn: &Connection) -> Result<i64, StorageError> {
 
 /// Runs each pending migration in its own transaction, together with its version bump, so a
 /// failed migration leaves the database exactly as it was before it.
+///
+/// Foreign keys are off meanwhile (SQLite ignores the pragma inside a transaction), so a migration
+/// can rebuild a table without its `DROP` cascading; each one must still leave every key valid.
 fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<(), StorageError> {
     let supported = migrations.len() as i64;
     let found = schema_version(conn)?;
     if found > supported {
         return Err(StorageError::TooNew { found, supported });
     }
-    for (index, sql) in migrations.iter().enumerate().skip(found as usize) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", index as i64 + 1)?;
-        tx.commit()?;
-        tracing::info!(version = index + 1, "applied database migration");
+    if found == supported {
+        return Ok(());
     }
-    Ok(())
+    let enforced: bool = conn.pragma_query_value(None, "foreign_keys", |r| r.get(0))?;
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let result = (|| {
+        for (index, sql) in migrations.iter().enumerate().skip(found as usize) {
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            let broken: Option<String> = tx
+                .query_row("PRAGMA foreign_key_check", [], |r| r.get(0))
+                .optional()?;
+            if let Some(table) = broken {
+                return Err(StorageError::Corrupt(format!(
+                    "migration {} left an invalid reference in {table}",
+                    index + 1
+                )));
+            }
+            tx.pragma_update(None, "user_version", index as i64 + 1)?;
+            tx.commit()?;
+            tracing::info!(version = index + 1, "applied database migration");
+        }
+        Ok(())
+    })();
+    conn.pragma_update(None, "foreign_keys", enforced)?;
+    result
 }
 
 #[cfg(test)]
@@ -131,7 +153,14 @@ pub(crate) mod tests {
         assert_eq!(schema_version(&conn).unwrap(), MIGRATIONS.len() as i64);
         assert_eq!(
             tables(&conn),
-            ["agents", "features", "projects", "settings", "workspaces"]
+            [
+                "agents",
+                "features",
+                "projects",
+                "repos",
+                "settings",
+                "workspaces"
+            ]
         );
         let foreign_keys: bool = conn
             .pragma_query_value(None, "foreign_keys", |r| r.get(0))
@@ -203,7 +232,7 @@ pub(crate) mod tests {
             err,
             StorageError::TooNew {
                 found: 99,
-                supported: 2
+                supported: 3
             }
         ));
         assert!(err.to_string().contains("newer version"));

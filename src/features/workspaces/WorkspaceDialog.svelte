@@ -5,7 +5,7 @@
   import FolderInput from "../../components/FolderInput.svelte";
   import FormDialog from "../../components/FormDialog.svelte";
   import { createWorkspace, updateWorkspace, type Workspace } from "../../services/projects";
-  import { projectGit, createWorktree, importWorktree, type Repository } from "../../services/git";
+  import { repoGit, createWorktree, importWorktree, type Repository } from "../../services/git";
   import { errorMessage } from "../../services/sessions";
   import { settingsStore } from "../../state/settings.svelte";
   import { ui } from "../../state/ui.svelte";
@@ -14,14 +14,16 @@
 
   type FolderKind = "main" | "plain" | "worktree" | "import";
 
-  let { projectId, featureId, workspace }: { projectId: string; featureId: string | null; workspace?: Workspace } =
+  let { repoId, featureId, workspace }: { repoId: string; featureId: string | null; workspace?: Workspace } =
     $props();
   const initial = untrack(() => workspace);
-  const features = $derived(treeStore.tree.features.filter((f) => f.projectId === projectId));
-  const project = $derived(treeStore.tree.projects.find((p) => p.id === projectId));
-  const hasRoot = untrack(() => treeStore.tree.workspaces.some((w) => w.projectId === projectId && w.kind === "main"));
+  const project = $derived(treeStore.tree.repos.find((r) => r.id === repoId));
+  /** A repo's workspaces can join features of the repo's project. */
+  const features = $derived(treeStore.tree.features.filter((f) => f.projectId === project?.projectId));
+  const hasRoot = untrack(() => treeStore.tree.workspaces.some((w) => w.repoId === repoId && w.kind === "main"));
 
-  let kind = $state<FolderKind>(initial?.kind ?? "worktree");
+  // A feature's folder is never edited here; it has no repo.
+  let kind = $state<FolderKind>(initial && initial.kind !== "feature" ? initial.kind : "worktree");
   let path = $state(initial?.path ?? "");
   let name = $state(initial?.name ?? "");
   let feature = $state(initial ? initial.featureId : untrack(() => featureId));
@@ -52,10 +54,10 @@
     { id: "worktree", label: "New worktree", icon: "M6 3v12M6 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6zM18 9a3 3 0 1 0 0-6 3 3 0 1 0 0 6zM18 9a9 9 0 0 1-9 9", title: noGit ?? "Create a Git worktree", disabled: !repo && !checking },
     { id: "import", label: "Import worktree", icon: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3", title: noGit ?? "Import an existing Git worktree", disabled: !repo },
     { id: "plain", label: "Existing folder", icon: "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z", title: "Use an existing folder" },
-    { id: "main", label: "Project root", icon: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10", title: hasRoot ? "Already added" : project?.rootPath, disabled: hasRoot },
+    { id: "main", label: "Repo root", icon: "M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 22V12h6v10", title: hasRoot ? "Already added" : project?.rootPath, disabled: hasRoot },
   ]);
   onMount(() => {
-    projectGit(projectId).then((value) => {
+    repoGit(repoId).then((value) => {
       repo = value;
       existingBranch = value ? baseBranch(value, project?.defaultBranch) : "";
     }).catch((e) => { gitError = errorMessage(e); }).finally(() => {
@@ -69,16 +71,16 @@
     if (initial) {
       await updateWorkspace(initial.id, { name, featureId: feature, path });
     } else if (kind === "worktree") {
-      const created = await createWorktree({ projectId, featureId: feature, name: name.trim() || null,
+      const created = await createWorktree({ repoId, featureId: feature, name: name.trim() || null,
         branch: newBranch ? branch : checkoutBranch, newBranch, baseBranch: newBranch ? existingBranch : undefined,
         path: path.trim() || null });
       ui.selectWorkspace(created.id);
     } else if (kind === "import") {
-      const imported = await importWorktree({ projectId, featureId: feature, name: name.trim() || null, path: importPath });
+      const imported = await importWorktree({ repoId, featureId: feature, name: name.trim() || null, path: importPath });
       ui.selectWorkspace(imported.id);
     } else {
       await createWorkspace({
-        projectId,
+        repoId,
         featureId: feature,
         name: name.trim() || null,
         kind,
@@ -96,7 +98,7 @@
     {:else if gitError}<p class="error">{gitError}</p>
     {:else if !repo}<p class="hint">Not a Git repository. Git features are disabled.</p>{/if}
     {#if stale.length}
-      <button type="button" onclick={() => ui.open({ kind: "prune-worktrees", projectId, paths: stale.map((w) => w.path) })}>Review {stale.length} externally deleted worktree(s)…</button>
+      <button type="button" onclick={() => ui.open({ kind: "prune-worktrees", repoId, paths: stale.map((w) => w.path) })}>Review {stale.length} externally deleted worktree(s)…</button>
     {/if}
   {/if}
   {#if kind === "worktree" && !initial}
@@ -130,17 +132,19 @@
     {#if initial?.missing}<p class="error">This folder is missing. Choose its new location, or restore it.</p>{/if}
   {:else if initial}
     <label>Folder<input value={path} disabled /></label>
-    <p class="hint">{initial.kind === "worktree" ? "Worktree folders are managed by Git. You can rename or regroup this workspace." : "The root workspace follows the project root; edit the project to change it."}</p>
+    <p class="hint">{initial.kind === "worktree" ? "Worktree folders are managed by Git. You can rename or regroup this workspace." : "The root workspace follows the repo root; edit the repo to change it."}</p>
   {:else}
-    <p class="hint">Uses the project root: {project?.rootPath}</p>
+    <p class="hint">Uses the repo root: {project?.rootPath}</p>
   {/if}
   <label>Name<input bind:value={name} required={!!initial} placeholder={kind === "main" ? "root" : "Folder name"} /></label>
-  <label>Feature
-    <select bind:value={feature}>
-      <option value={null}>None (directly under the project)</option>
-      {#each features as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
-    </select>
-  </label>
+  {#if features.length || feature}
+    <label>Feature
+      <select bind:value={feature}>
+        <option value={null}>None (directly under the repo)</option>
+        {#each features as f (f.id)}<option value={f.id}>{f.name} ({f.branch})</option>{/each}
+      </select>
+    </label>
+  {/if}
 
 </FormDialog>
 

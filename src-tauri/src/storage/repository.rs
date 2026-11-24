@@ -5,14 +5,15 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use super::{StorageError, Store};
 use crate::domain::{
     Agent, AppSettings, AppearanceSettings, Feature, NotificationSettings, Project, ProviderId,
-    ProviderSettings, TerminalSettings, Tree, Workspace, WorkspaceKind,
+    ProviderSettings, Repo, TerminalSettings, Tree, Workspace, WorkspaceKind,
 };
 
 type Result<T> = std::result::Result<T, StorageError>;
 
-const PROJECT_COLUMNS: &str = "id, name, root_path, default_branch";
-const FEATURE_COLUMNS: &str = "id, project_id, name";
-const WORKSPACE_COLUMNS: &str = "id, project_id, feature_id, name, path, kind, branch";
+const PROJECT_COLUMNS: &str = "id, name";
+const REPO_COLUMNS: &str = "id, project_id, name, root_path, default_branch";
+const FEATURE_COLUMNS: &str = "id, project_id, name, branch, folder";
+const WORKSPACE_COLUMNS: &str = "id, repo_id, feature_id, name, path, kind, branch";
 const AGENT_COLUMNS: &str = "id, name, provider, workspace_id, executable, extra_args, \
                              env_overrides, last_provider_session_id, notifications_enabled";
 
@@ -25,8 +26,16 @@ fn project_row(row: &Row) -> rusqlite::Result<Project> {
     Ok(Project {
         id: row.get(0)?,
         name: row.get(1)?,
-        root_path: row.get(2)?,
-        default_branch: row.get(3)?,
+    })
+}
+
+fn repo_row(row: &Row) -> rusqlite::Result<Repo> {
+    Ok(Repo {
+        id: row.get(0)?,
+        project_id: row.get(1)?,
+        name: row.get(2)?,
+        root_path: row.get(3)?,
+        default_branch: row.get(4)?,
     })
 }
 
@@ -35,6 +44,8 @@ fn feature_row(row: &Row) -> rusqlite::Result<Feature> {
         id: row.get(0)?,
         project_id: row.get(1)?,
         name: row.get(2)?,
+        branch: row.get(3)?,
+        folder: row.get(4)?,
     })
 }
 
@@ -42,7 +53,7 @@ fn workspace_row(row: &Row) -> rusqlite::Result<Workspace> {
     let kind: String = row.get(5)?;
     Ok(Workspace {
         id: row.get(0)?,
-        project_id: row.get(1)?,
+        repo_id: row.get(1)?,
         feature_id: row.get(2)?,
         name: row.get(3)?,
         path: row.get(4)?,
@@ -112,11 +123,11 @@ fn now_ms() -> i64 {
 
 fn insert_workspace_row(conn: &Connection, w: &Workspace) -> Result<()> {
     conn.execute(
-        "INSERT INTO workspaces (id, project_id, feature_id, name, path, kind, branch, created_at)
+        "INSERT INTO workspaces (id, repo_id, feature_id, name, path, kind, branch, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             w.id,
-            w.project_id,
+            w.repo_id,
             w.feature_id,
             w.name,
             w.path,
@@ -124,6 +135,17 @@ fn insert_workspace_row(conn: &Connection, w: &Workspace) -> Result<()> {
             w.branch,
             now_ms()
         ],
+    )?;
+    Ok(())
+}
+
+/// A feature's folder workspaces go with it (their agents cascade); its repos' workspaces stay.
+fn delete_feature_folders(conn: &Connection, feature_ids_sql: &str, id: &str) -> Result<()> {
+    conn.execute(
+        &format!(
+            "DELETE FROM workspaces WHERE kind = 'feature' AND feature_id IN ({feature_ids_sql})"
+        ),
+        [id],
     )?;
     Ok(())
 }
@@ -141,6 +163,14 @@ impl Store {
                 ),
                 [],
                 project_row,
+            )?,
+            repos: query(
+                &conn,
+                &format!(
+                    "SELECT {REPO_COLUMNS} FROM repos ORDER BY name COLLATE NOCASE, created_at"
+                ),
+                [],
+                repo_row,
             )?,
             features: query(
                 &conn,
@@ -177,6 +207,15 @@ impl Store {
         )
     }
 
+    pub fn repo(&self, id: &str) -> Result<Option<Repo>> {
+        query_one(
+            &self.conn(),
+            &format!("SELECT {REPO_COLUMNS} FROM repos WHERE id = ?1"),
+            id,
+            repo_row,
+        )
+    }
+
     pub fn feature(&self, id: &str) -> Result<Option<Feature>> {
         query_one(
             &self.conn(),
@@ -204,13 +243,24 @@ impl Store {
         )
     }
 
-    pub fn workspaces_in_project(&self, project_id: &str) -> Result<Vec<Workspace>> {
+    pub fn workspaces_in_repo(&self, repo_id: &str) -> Result<Vec<Workspace>> {
         query(
             &self.conn(),
             &format!(
-                "SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE project_id = ?1 ORDER BY created_at"
+                "SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE repo_id = ?1 ORDER BY created_at"
             ),
-            [project_id],
+            [repo_id],
+            workspace_row,
+        )
+    }
+
+    pub fn workspaces_in_feature(&self, feature_id: &str) -> Result<Vec<Workspace>> {
+        query(
+            &self.conn(),
+            &format!(
+                "SELECT {WORKSPACE_COLUMNS} FROM workspaces WHERE feature_id = ?1 ORDER BY created_at"
+            ),
+            [feature_id],
             workspace_row,
         )
     }
@@ -226,30 +276,84 @@ impl Store {
         )
     }
 
-    pub fn agents_in_project(&self, project_id: &str) -> Result<Vec<Agent>> {
+    pub fn agents_in_repo(&self, repo_id: &str) -> Result<Vec<Agent>> {
         query(
             &self.conn(),
             "SELECT a.id, a.name, a.provider, a.workspace_id, a.executable, a.extra_args,
                     a.env_overrides, a.last_provider_session_id, a.notifications_enabled
              FROM agents a JOIN workspaces w ON w.id = a.workspace_id
-             WHERE w.project_id = ?1 ORDER BY a.created_at, a.rowid",
+             WHERE w.repo_id = ?1 ORDER BY a.created_at, a.rowid",
+            [repo_id],
+            agent_row,
+        )
+    }
+
+    /// Agents in a feature's own folder (not in its repos' worktrees).
+    pub fn agents_in_feature_folder(&self, feature_id: &str) -> Result<Vec<Agent>> {
+        query(
+            &self.conn(),
+            "SELECT a.id, a.name, a.provider, a.workspace_id, a.executable, a.extra_args,
+                    a.env_overrides, a.last_provider_session_id, a.notifications_enabled
+             FROM agents a JOIN workspaces w ON w.id = a.workspace_id
+             WHERE w.kind = 'feature' AND w.feature_id = ?1 ORDER BY a.created_at, a.rowid",
+            [feature_id],
+            agent_row,
+        )
+    }
+
+    /// Agents in the folders of every feature of a project.
+    pub fn agents_in_feature_folders_of(&self, project_id: &str) -> Result<Vec<Agent>> {
+        query(
+            &self.conn(),
+            "SELECT a.id, a.name, a.provider, a.workspace_id, a.executable, a.extra_args,
+                    a.env_overrides, a.last_provider_session_id, a.notifications_enabled
+             FROM agents a JOIN workspaces w ON w.id = a.workspace_id
+             JOIN features f ON f.id = w.feature_id
+             WHERE w.kind = 'feature' AND f.project_id = ?1 ORDER BY a.created_at, a.rowid",
             [project_id],
             agent_row,
         )
     }
 
-    /// Inserts a project and, optionally, its root workspace in one transaction.
-    pub fn insert_project(&self, project: &Project, root: Option<&Workspace>) -> Result<()> {
+    pub fn insert_project(&self, project: &Project) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO projects (id, name, created_at) VALUES (?1, ?2, ?3)",
+            params![project.id, project.name, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    pub fn rename_project(&self, id: &str, name: &str) -> Result<bool> {
+        Ok(self.conn().execute(
+            "UPDATE projects SET name = ?2 WHERE id = ?1",
+            params![id, name],
+        )? > 0)
+    }
+
+    /// Deletes the project and its features (with their folders' agents). Its repos stay, at the
+    /// top level, and their workspaces leave the features.
+    pub fn delete_project(&self, id: &str) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        delete_feature_folders(&tx, "SELECT id FROM features WHERE project_id = ?1", id)?;
+        let deleted = tx.execute("DELETE FROM projects WHERE id = ?1", [id])? > 0;
+        tx.commit()?;
+        Ok(deleted)
+    }
+
+    /// Inserts a repo and, optionally, its root workspace in one transaction.
+    pub fn insert_repo(&self, repo: &Repo, root: Option<&Workspace>) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO projects (id, name, root_path, default_branch, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO repos (id, project_id, name, root_path, default_branch, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
-                project.id,
-                project.name,
-                project.root_path,
-                project.default_branch,
+                repo.id,
+                repo.project_id,
+                repo.name,
+                repo.root_path,
+                repo.default_branch,
                 now_ms()
             ],
         )?;
@@ -260,63 +364,105 @@ impl Store {
         Ok(())
     }
 
-    /// Updates name and root; the project's `main` workspace follows the root path.
-    pub fn update_project(&self, project: &Project) -> Result<bool> {
+    /// Updates name, root and default branch; the repo's `main` workspace follows the root path.
+    pub fn update_repo(&self, repo: &Repo) -> Result<bool> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let changed = tx.execute(
-            "UPDATE projects SET name = ?2, root_path = ?3, default_branch = ?4 WHERE id = ?1",
-            params![
-                project.id,
-                project.name,
-                project.root_path,
-                project.default_branch
-            ],
+            "UPDATE repos SET name = ?2, root_path = ?3, default_branch = ?4 WHERE id = ?1",
+            params![repo.id, repo.name, repo.root_path, repo.default_branch],
         )?;
         tx.execute(
-            "UPDATE workspaces SET path = ?2 WHERE project_id = ?1 AND kind = 'main'",
-            params![project.id, project.root_path],
+            "UPDATE workspaces SET path = ?2 WHERE repo_id = ?1 AND kind = 'main'",
+            params![repo.id, repo.root_path],
         )?;
         tx.commit()?;
         Ok(changed > 0)
     }
 
-    /// Deletes the project's records (features, workspaces, agents cascade). Files are untouched.
-    pub fn delete_project(&self, id: &str) -> Result<bool> {
+    /// Moves the repo into a project, or out of any with `None`. Its workspaces leave the old
+    /// project's features, which can't hold another project's repos.
+    pub fn set_repo_project(&self, id: &str, project_id: Option<&str>) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
+            "UPDATE repos SET project_id = ?2 WHERE id = ?1 AND project_id IS NOT ?2",
+            params![id, project_id],
+        )?;
+        if changed > 0 {
+            tx.execute(
+                "UPDATE workspaces SET feature_id = NULL WHERE repo_id = ?1",
+                [id],
+            )?;
+        }
+        let exists = tx
+            .query_row("SELECT 1 FROM repos WHERE id = ?1", [id], |_| Ok(()))
+            .optional()?
+            .is_some();
+        tx.commit()?;
+        Ok(exists)
+    }
+
+    /// Deletes the repo's records (workspaces, agents cascade). Files are untouched.
+    pub fn delete_repo(&self, id: &str) -> Result<bool> {
         Ok(self
             .conn()
-            .execute("DELETE FROM projects WHERE id = ?1", [id])?
+            .execute("DELETE FROM repos WHERE id = ?1", [id])?
             > 0)
     }
 
-    pub fn insert_feature(&self, feature: &Feature) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO features (id, project_id, name, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![feature.id, feature.project_id, feature.name, now_ms()],
+    /// Inserts a feature with its folder workspace.
+    pub fn insert_feature(&self, feature: &Feature, folder: &Workspace) -> Result<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO features (id, project_id, name, branch, folder, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                feature.id,
+                feature.project_id,
+                feature.name,
+                feature.branch,
+                feature.folder,
+                now_ms()
+            ],
         )?;
+        insert_workspace_row(&tx, folder)?;
+        tx.commit()?;
         Ok(())
     }
 
+    /// Renames the feature and its folder workspace.
     pub fn rename_feature(&self, id: &str, name: &str) -> Result<bool> {
-        Ok(self.conn().execute(
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let changed = tx.execute(
             "UPDATE features SET name = ?2 WHERE id = ?1",
             params![id, name],
-        )? > 0)
+        )?;
+        tx.execute(
+            "UPDATE workspaces SET name = ?2 WHERE feature_id = ?1 AND kind = 'feature'",
+            params![id, name],
+        )?;
+        tx.commit()?;
+        Ok(changed > 0)
     }
 
-    /// Deletes the feature; its workspaces move directly under the project.
+    /// Deletes the feature and its folder's agents; its repos' workspaces stay, ungrouped.
     pub fn delete_feature(&self, id: &str) -> Result<bool> {
-        Ok(self
-            .conn()
-            .execute("DELETE FROM features WHERE id = ?1", [id])?
-            > 0)
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        delete_feature_folders(&tx, "?1", id)?;
+        let deleted = tx.execute("DELETE FROM features WHERE id = ?1", [id])? > 0;
+        tx.commit()?;
+        Ok(deleted)
     }
 
     pub fn insert_workspace(&self, workspace: &Workspace) -> Result<()> {
         insert_workspace_row(&self.conn(), workspace)
     }
 
-    /// Updates name, feature, path and branch. Project and kind never change.
+    /// Updates name, feature, path and branch. Repo and kind never change.
     pub fn update_workspace(&self, w: &Workspace) -> Result<bool> {
         Ok(self.conn().execute(
             "UPDATE workspaces SET feature_id = ?2, name = ?3, path = ?4, branch = ?5 WHERE id = ?1",
@@ -394,6 +540,7 @@ impl Store {
         let conn = self.conn();
         Ok(AppSettings {
             worktree_location: read_setting::<Option<String>>(&conn, "worktree_location")?,
+            feature_location: read_setting::<Option<String>>(&conn, "feature_location")?,
             provider_paths: read_setting::<ProviderSettings>(&conn, PROVIDER_PATHS_KEY)?,
             terminal: read_setting::<TerminalSettings>(&conn, TERMINAL_KEY)?,
             notifications: read_setting::<NotificationSettings>(&conn, NOTIFICATIONS_KEY)?,
@@ -406,6 +553,7 @@ impl Store {
         let tx = conn.transaction()?;
         for (key, value) in [
             ("worktree_location", json(&settings.worktree_location)),
+            ("feature_location", json(&settings.feature_location)),
             (PROVIDER_PATHS_KEY, json(&settings.provider_paths)),
             (TERMINAL_KEY, json(&settings.terminal)),
             (NOTIFICATIONS_KEY, json(&settings.notifications)),
@@ -445,19 +593,20 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    fn project(id: &str, name: &str) -> Project {
-        Project {
+    fn repo(id: &str, name: &str) -> Repo {
+        Repo {
             id: id.into(),
+            project_id: None,
             name: name.into(),
             root_path: format!("C:/src/{id}"),
             default_branch: None,
         }
     }
 
-    fn workspace(id: &str, project_id: &str, kind: WorkspaceKind, path: &str) -> Workspace {
+    fn workspace(id: &str, repo_id: &str, kind: WorkspaceKind, path: &str) -> Workspace {
         Workspace {
             id: id.into(),
-            project_id: project_id.into(),
+            repo_id: Some(repo_id.into()),
             feature_id: None,
             name: format!("ws {id}"),
             path: path.into(),
@@ -481,25 +630,49 @@ mod tests {
         }
     }
 
-    /// p1 with a root workspace, a feature, a plain workspace in that feature, and two agents.
+    fn feature(id: &str, project_id: &str) -> (Feature, Workspace) {
+        let feature = Feature {
+            id: id.into(),
+            project_id: project_id.into(),
+            name: "Login".into(),
+            branch: "feature/login".into(),
+            folder: format!("C:/features/{id}"),
+        };
+        let folder = Workspace {
+            id: format!("w-{id}"),
+            repo_id: None,
+            feature_id: Some(id.into()),
+            name: "Login".into(),
+            path: feature.folder.clone(),
+            kind: WorkspaceKind::Feature,
+            branch: None,
+            missing: false,
+        };
+        (feature, folder)
+    }
+
+    /// Project P with repo r1 (root workspace, plain workspace in feature f1) and feature f1
+    /// (with a folder agent); agents a1 (root), a2 (plain), a3 (feature folder).
     fn seeded() -> Store {
         let store = Store::open_in_memory().unwrap();
-        let root = workspace("w-root", "p1", WorkspaceKind::Main, "C:/src/p1");
         store
-            .insert_project(&project("p1", "Project"), Some(&root))
-            .unwrap();
-        store
-            .insert_feature(&Feature {
-                id: "f1".into(),
-                project_id: "p1".into(),
-                name: "Login".into(),
+            .insert_project(&Project {
+                id: "P".into(),
+                name: "Acme".into(),
             })
             .unwrap();
-        let mut plain = workspace("w-plain", "p1", WorkspaceKind::Plain, "C:/src/other");
+        let root = workspace("w-root", "r1", WorkspaceKind::Main, "C:/src/r1");
+        let mut r1 = repo("r1", "Repo");
+        r1.project_id = Some("P".into());
+        store.insert_repo(&r1, Some(&root)).unwrap();
+        let (f1, folder) = feature("f1", "P");
+        store.insert_feature(&f1, &folder).unwrap();
+        let mut plain = workspace("w-plain", "r1", WorkspaceKind::Plain, "C:/src/other");
         plain.feature_id = Some("f1".into());
         store.insert_workspace(&plain).unwrap();
         store.insert_agent(&agent("a1", "w-root")).unwrap();
         store.insert_agent(&agent("a2", "w-plain")).unwrap();
+        store.insert_agent(&agent("a3", "w-f1")).unwrap();
         store
     }
 
@@ -507,29 +680,30 @@ mod tests {
     fn records_round_trip_exactly() {
         let store = seeded();
         let tree = store.load().unwrap();
-        assert_eq!(tree.projects, vec![project("p1", "Project")]);
-        assert_eq!(tree.features.len(), 1);
-        assert_eq!(tree.workspaces.len(), 2);
+        assert_eq!(tree.projects.len(), 1);
+        assert_eq!(tree.repos[0].project_id.as_deref(), Some("P"));
+        assert_eq!(tree.features, vec![feature("f1", "P").0]);
+        assert_eq!(tree.workspaces.len(), 3);
         assert_eq!(tree.workspaces[0].kind, WorkspaceKind::Main);
-        assert_eq!(tree.workspaces[1].feature_id.as_deref(), Some("f1"));
-        assert_eq!(
-            tree.agents,
-            vec![agent("a1", "w-root"), agent("a2", "w-plain")]
-        );
+        assert_eq!(store.workspace("w-f1").unwrap(), Some(feature("f1", "P").1));
+        assert_eq!(tree.agents.len(), 3);
         assert_eq!(store.agent("a1").unwrap(), Some(agent("a1", "w-root")));
         assert_eq!(store.agent("nope").unwrap(), None);
+        assert_eq!(store.agents_in_feature_folder("f1").unwrap().len(), 1);
+        assert_eq!(store.agents_in_feature_folders_of("P").unwrap().len(), 1);
+        assert_eq!(store.agents_in_repo("r1").unwrap().len(), 2);
     }
 
     #[test]
     fn load_orders_for_display() {
         let store = Store::open_in_memory().unwrap();
         for (id, name) in [("b", "beta"), ("a", "Alpha"), ("c", "gamma")] {
-            store.insert_project(&project(id, name), None).unwrap();
+            store.insert_repo(&repo(id, name), None).unwrap();
         }
         let names: Vec<_> = store
             .load()
             .unwrap()
-            .projects
+            .repos
             .into_iter()
             .map(|p| p.name)
             .collect();
@@ -553,11 +727,12 @@ mod tests {
     #[test]
     fn updates_persist() {
         let store = seeded();
-        let mut p = project("p1", "Renamed");
-        p.root_path = "D:/moved".into();
-        p.default_branch = Some("develop".into());
-        assert!(store.update_project(&p).unwrap());
-        assert_eq!(store.project("p1").unwrap().unwrap(), p);
+        let mut r = repo("r1", "Renamed");
+        r.project_id = Some("P".into());
+        r.root_path = "D:/moved".into();
+        r.default_branch = Some("develop".into());
+        assert!(store.update_repo(&r).unwrap());
+        assert_eq!(store.repo("r1").unwrap().unwrap(), r);
         assert_eq!(store.workspace("w-root").unwrap().unwrap().path, "D:/moved");
         assert_eq!(
             store.workspace("w-plain").unwrap().unwrap().path,
@@ -566,6 +741,9 @@ mod tests {
 
         assert!(store.rename_feature("f1", "Signup").unwrap());
         assert_eq!(store.feature("f1").unwrap().unwrap().name, "Signup");
+        assert_eq!(store.workspace("w-f1").unwrap().unwrap().name, "Signup");
+        assert!(store.rename_project("P", "Globex").unwrap());
+        assert_eq!(store.project("P").unwrap().unwrap().name, "Globex");
 
         let mut w = store.workspace("w-plain").unwrap().unwrap();
         w.name = "elsewhere".into();
@@ -592,7 +770,7 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_feature_ungroups_its_workspaces() {
+    fn deleting_a_feature_ungroups_its_workspaces_and_forgets_its_folder() {
         let store = seeded();
         assert!(store.delete_feature("f1").unwrap());
         let tree = store.load().unwrap();
@@ -603,31 +781,65 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_repo_between_projects_leaves_the_old_features() {
+        let store = seeded();
+        assert!(store.set_repo_project("r1", None).unwrap());
+        assert_eq!(store.repo("r1").unwrap().unwrap().project_id, None);
+        assert_eq!(
+            store.workspace("w-plain").unwrap().unwrap().feature_id,
+            None
+        );
+        // The feature itself, and its folder, stay with the project.
+        assert!(store.workspace("w-f1").unwrap().is_some());
+        assert!(store.set_repo_project("r1", Some("P")).unwrap());
+        assert!(!store.set_repo_project("nope", None).unwrap());
+        assert!(
+            store
+                .set_repo_project("r1", Some("no-such-project"))
+                .is_err()
+        );
+    }
+
+    #[test]
     fn deleting_a_workspace_removes_only_its_agents() {
         let store = seeded();
         assert!(store.delete_workspace("w-plain").unwrap());
         let tree = store.load().unwrap();
-        assert_eq!(tree.workspaces.len(), 1);
-        assert_eq!(tree.agents, vec![agent("a1", "w-root")]);
+        assert_eq!(tree.workspaces.len(), 2);
+        assert_eq!(tree.agents.len(), 2);
         assert!(!store.delete_workspace("w-plain").unwrap());
     }
 
     #[test]
-    fn deleting_a_project_cascades_to_its_records_only() {
+    fn deleting_a_project_keeps_its_repos_at_the_top_level() {
         let store = seeded();
-        let other = workspace("w-other", "p2", WorkspaceKind::Main, "C:/src/p2");
-        store
-            .insert_project(&project("p2", "Other"), Some(&other))
-            .unwrap();
-        store.insert_agent(&agent("a3", "w-other")).unwrap();
-        assert_eq!(store.agents_in_project("p1").unwrap().len(), 2);
-
-        assert!(store.delete_project("p1").unwrap());
+        assert!(store.delete_project("P").unwrap());
         let tree = store.load().unwrap();
-        assert_eq!(tree.projects, vec![project("p2", "Other")]);
+        assert!(tree.projects.is_empty());
         assert!(tree.features.is_empty());
-        assert_eq!(tree.workspaces, vec![other]);
-        assert_eq!(tree.agents, vec![agent("a3", "w-other")]);
+        assert_eq!(tree.repos.len(), 1);
+        assert_eq!(tree.repos[0].project_id, None);
+        assert_eq!(tree.workspaces.len(), 2);
+        assert!(tree.workspaces.iter().all(|w| w.feature_id.is_none()));
+        let ids: Vec<_> = tree.agents.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["a1", "a2"]);
+    }
+
+    #[test]
+    fn deleting_a_repo_cascades_to_its_records_only() {
+        let store = seeded();
+        let other = workspace("w-other", "r2", WorkspaceKind::Main, "C:/src/r2");
+        store
+            .insert_repo(&repo("r2", "Other"), Some(&other))
+            .unwrap();
+        store.insert_agent(&agent("a4", "w-other")).unwrap();
+
+        assert!(store.delete_repo("r1").unwrap());
+        let tree = store.load().unwrap();
+        assert_eq!(tree.repos, vec![repo("r2", "Other")]);
+        assert_eq!(tree.features.len(), 1);
+        let ids: Vec<_> = tree.agents.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["a3", "a4"]);
     }
 
     #[test]
@@ -635,20 +847,75 @@ mod tests {
         let store = seeded();
         // Unknown parent.
         assert!(store.insert_agent(&agent("a9", "no-such-ws")).is_err());
-        // A second main workspace for the same project.
-        let main2 = workspace("w2", "p1", WorkspaceKind::Main, "C:/elsewhere");
+        // A second main workspace for the same repo.
+        let main2 = workspace("w2", "r1", WorkspaceKind::Main, "C:/elsewhere");
         assert!(store.insert_workspace(&main2).is_err());
-        // The same folder twice in one project.
-        let dup = workspace("w3", "p1", WorkspaceKind::Plain, "C:/src/other");
+        // The same folder twice in one repo.
+        let dup = workspace("w3", "r1", WorkspaceKind::Plain, "C:/src/other");
         assert!(store.insert_workspace(&dup).is_err());
-        // If the root workspace can't be inserted, the project isn't either.
-        let bad_root = workspace("w-root", "p-new", WorkspaceKind::Main, "C:/x");
+        // A repo workspace without a repo, or a feature folder with one.
+        let mut orphan = workspace("w4", "r1", WorkspaceKind::Plain, "C:/o");
+        orphan.repo_id = None;
+        assert!(store.insert_workspace(&orphan).is_err());
+        let (_, mut folder) = feature("f1", "P");
+        folder.id = "w5".into();
+        folder.repo_id = Some("r1".into());
+        assert!(store.insert_workspace(&folder).is_err());
+        // If the root workspace can't be inserted, the repo isn't either.
+        let bad_root = workspace("w-root", "r-new", WorkspaceKind::Main, "C:/x");
         assert!(
             store
-                .insert_project(&project("p-new", "New"), Some(&bad_root))
+                .insert_repo(&repo("r-new", "New"), Some(&bad_root))
                 .is_err()
         );
-        assert!(store.project("p-new").unwrap().is_none());
+        assert!(store.repo("r-new").unwrap().is_none());
+    }
+
+    #[test]
+    fn version_2_data_becomes_ungrouped_repos() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        super::super::migrate(&mut conn, &super::super::MIGRATIONS[..2]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects VALUES ('p1', 'Repo', 'C:/src/r', 0, 'main');
+             INSERT INTO features VALUES ('f-old', 'p1', 'Old', 0);
+             INSERT INTO workspaces VALUES ('w1', 'p1', NULL, 'root', 'C:/src/r', 'main', NULL, 0);
+             INSERT INTO workspaces VALUES ('w2', 'p1', 'f-old', 'wt', 'C:/wt', 'worktree', 'x', 0);
+             INSERT INTO agents (id, workspace_id, name, provider, created_at)
+                 VALUES ('a1', 'w2', 'kept', 'claude_code', 0);",
+        )
+        .unwrap();
+        super::super::migrate(&mut conn, super::super::MIGRATIONS).unwrap();
+        let foreign_keys: bool = conn
+            .pragma_query_value(None, "foreign_keys", |r| r.get(0))
+            .unwrap();
+        assert!(foreign_keys);
+        let store = Store {
+            conn: std::sync::Mutex::new(conn),
+        };
+        let tree = store.load().unwrap();
+        assert!(tree.projects.is_empty());
+        assert!(tree.features.is_empty());
+        assert_eq!(
+            tree.repos,
+            vec![Repo {
+                id: "p1".into(),
+                project_id: None,
+                name: "Repo".into(),
+                root_path: "C:/src/r".into(),
+                default_branch: Some("main".into()),
+            }]
+        );
+        assert_eq!(tree.workspaces.len(), 2);
+        assert!(
+            tree.workspaces
+                .iter()
+                .all(|w| w.repo_id.as_deref() == Some("p1") && w.feature_id.is_none())
+        );
+        assert_eq!(tree.agents.len(), 1);
+        // Keys still cascade after the rebuild.
+        assert!(store.delete_repo("p1").unwrap());
+        assert!(store.load().unwrap().agents.is_empty());
     }
 
     #[test]
@@ -657,6 +924,7 @@ mod tests {
         assert_eq!(store.settings().unwrap(), AppSettings::default());
         let settings = AppSettings {
             worktree_location: None,
+            feature_location: Some("D:/features".into()),
             provider_paths: ProviderSettings {
                 claude_code: Some(r"C:\Program Files\claude\claude.exe".into()),
                 codex: None,

@@ -1,7 +1,7 @@
 //! Stage, unstage, commit and branch actions on real repositories, through the session manager like
 //! the app does. Setup uses the same argument-array process boundary as production.
 use agent_organizer_lib::agents::configuration::{NewAgent, StartMode};
-use agent_organizer_lib::agents::hierarchy::{NewProject, NewWorkspace};
+use agent_organizer_lib::agents::hierarchy::{NewRepo, NewWorkspace};
 use agent_organizer_lib::agents::worktrees::{GuardedAction, NewWorktree};
 use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
 use agent_organizer_lib::domain::{
@@ -54,10 +54,11 @@ impl Env {
             Box::new(NoEvents),
         );
         let project = manager
-            .create_project(NewProject {
+            .create_repo(NewRepo {
                 name: "Repo".into(),
                 root_path: root.to_string_lossy().into(),
                 add_root_workspace: true,
+                project_id: None,
             })
             .unwrap()
             .id;
@@ -203,7 +204,7 @@ impl Env {
         std::fs::create_dir_all(&folder).unwrap();
         self.manager
             .create_workspace(NewWorkspace {
-                project_id: self.project.clone(),
+                repo_id: self.project.clone(),
                 feature_id: None,
                 name: Some("Sub".into()),
                 kind: WorkspaceKind::Plain,
@@ -588,7 +589,7 @@ fn branch_choices_say_where_a_branch_is_checked_out() {
     let saved = env
         .manager
         .create_worktree(NewWorktree {
-            project_id: env.project.clone(),
+            repo_id: env.project.clone(),
             feature_id: None,
             name: Some("Saved tree".into()),
             branch: "in-saved".into(),
@@ -680,7 +681,7 @@ fn agent_starts_and_reads_continue_while_a_slow_hook_runs() {
         assert!(env.changes().staged_files >= 1);
         env.manager.workspace_git(&env.workspace).unwrap();
         env.manager.workspace_branches(&env.workspace).unwrap();
-        env.manager.project_git(&env.project).unwrap();
+        env.manager.repo_git(&env.project).unwrap();
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "took {:?} against a 3 s hook",
@@ -729,7 +730,7 @@ fn removing_a_worktree_is_refused_while_a_git_action_runs_in_it() {
     let tree = env
         .manager
         .create_worktree(NewWorktree {
-            project_id: env.project.clone(),
+            repo_id: env.project.clone(),
             feature_id: None,
             name: None,
             branch: "tree".into(),
@@ -860,10 +861,17 @@ fn fetch_updates_every_remote_not_only_the_current_branchs() {
     let second_peer = env.dir.join("second peer");
     run(
         &env.dir,
-        &["clone", &second.to_string_lossy(), &second_peer.to_string_lossy()],
+        &[
+            "clone",
+            &second.to_string_lossy(),
+            &second_peer.to_string_lossy(),
+        ],
     );
     run(&second_peer, &["config", "user.name", "Peer"]);
-    run(&second_peer, &["config", "user.email", "peer@example.invalid"]);
+    run(
+        &second_peer,
+        &["config", "user.email", "peer@example.invalid"],
+    );
     run(&second_peer, &["config", "commit.gpgsign", "false"]);
     peer_commit(&origin_peer, "from-origin.txt");
     peer_commit(&second_peer, "from-second.txt");

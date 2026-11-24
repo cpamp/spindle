@@ -9,7 +9,7 @@ const agent = (id: string | null): Agent => ({
 });
 const provider = (sessionIds: SessionIdSupport): ProviderInfo => ({ id: "codex", displayName: "Codex CLI", sessionIds });
 const workspace = (missing: boolean): Workspace => ({
-  id: "w", projectId: "p", featureId: null, name: "w", path: "C:/w", kind: "plain", branch: null, missing,
+  id: "w", repoId: "r", featureId: null, name: "w", path: "C:/w", kind: "plain", branch: null, missing,
 });
 const ID = "0b0f4bb2-8a5e-4f3e-9d4b-1c2d3e4f5a6b";
 

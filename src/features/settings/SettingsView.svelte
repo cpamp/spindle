@@ -9,6 +9,7 @@
   function toDraft(settings: AppSettings) {
     return {
       worktreeLocation: settings.worktreeLocation ?? "",
+      featureLocation: settings.featureLocation ?? "",
       claudeCode: settings.providerPaths.claudeCode ?? "",
       codex: settings.providerPaths.codex ?? "",
       cursor: settings.providerPaths.cursor ?? "",
@@ -44,6 +45,7 @@
     try {
       await settingsStore.save({
         worktreeLocation: draft.worktreeLocation || null,
+        featureLocation: draft.featureLocation || null,
         providerPaths: { claudeCode: draft.claudeCode || null, codex: draft.codex || null, cursor: draft.cursor || null },
         terminal: { fontFamily: draft.fontFamily, fontSize: draft.fontSize },
         notifications: { enabled: draft.notify, bell: draft.bell, quietSeconds: draft.quietSeconds },
@@ -71,6 +73,8 @@
       </fieldset>
       <FolderInput label="Worktree base folder" bind:value={draft.worktreeLocation} placeholder="Default: sibling &lt;repo&gt;.worktrees folder" />
       <p class="hint">Optional full path. New worktrees use a branch slug inside this folder.</p>
+      <FolderInput label="Feature base folder" bind:value={draft.featureLocation} placeholder="Default: a features folder in your home folder" />
+      <p class="hint">Optional full path. Each new feature gets a folder here holding its repos' worktrees, where feature-level agents run.</p>
       <fieldset>
         <legend>Appearance</legend>
         <label>Theme

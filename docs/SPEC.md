@@ -4,7 +4,7 @@ This file is the standing reference for the project. Keep it at `docs/SPEC.md` i
 
 ## 1. What we are building
 
-A lightweight, Windows-first desktop app that organizes and runs multiple AI coding-agent CLIs (Claude Code and Codex CLI first) in embedded terminals, grouped by project, feature, and Git worktree.
+A lightweight, Windows-first desktop app that organizes and runs multiple AI coding-agent CLIs (Claude Code and Codex CLI first) in embedded terminals, grouped by project, repo, feature, and Git worktree.
 
 This is an **organizer, not an agent harness**. The CLIs keep full ownership of their AI behavior, authentication, subscriptions, and conversations. The app owns:
 
@@ -43,14 +43,17 @@ Add a dependency only when it removes real work, and record non-trivial ones in 
 ## 4. Data model
 
 ```
-Project 1──* Feature            (optional grouping)
-Project 1──* Workspace          (workspace.feature_id is NULLABLE)
+Project 0..1──* Repo            (repo.project_id is NULLABLE: top-level repos)
+Project 1──* Feature
+Repo 1──* Workspace             (workspace.feature_id is NULLABLE; a feature of the repo's project)
+Feature 1──1 Workspace          (its folder: kind `feature`, no repo)
 Workspace 1──* Agent
 ```
 
-- **Project**: name + root path + optional default branch, preselected as the base of new worktrees. Non-Git folders are allowed; Git features are then disabled.
-- **Feature**: named grouping of work inside a project. Optional. A workspace with no feature appears directly under its project.
-- **Workspace**: a directory agents run in. Has name, path, kind (`main` | `worktree` | `plain`), optional branch, and a derived `missing` flag.
+- **Project**: a named group of repos (a customer, domain, or product). Optional: a repo can sit at the top level.
+- **Repo**: name + root path + optional default branch, preselected as the base of new worktrees. Non-Git folders are allowed; Git features are then disabled.
+- **Feature**: one branch worked on across some of a project's repos. It has a folder holding a worktree per repo on that branch; feature-level agents run in the folder and see all of them. A repo's workspace can be in at most one feature, of the repo's own project; one with no feature appears directly under its repo.
+- **Workspace**: a directory agents run in. Has name, path, kind (`main` | `worktree` | `plain` | `feature`), optional branch, and a derived `missing` flag.
 - **Agent**: saved configuration: name, provider, workspace, extra args, env overrides, last known provider session ID, notification preference.
 
 Rules:
@@ -131,10 +134,10 @@ Out of scope: per-agent diffs, editing files, discarding changes, merge, rebase,
 
 ## 9. UI
 
-- Left sidebar: tree of Project → (Feature) → Workspace → Agent, with status dots, attention badges, and context menus.
+- Left sidebar: tree of Project → (Feature | Repo) → Workspace → Agent, with repos outside any project at the top level; status marks (spinner while working, attention mark in place of the dot), the agent's provider, attention badges, and context menus. Repos drag into and out of projects and onto features; workspaces drag into and out of features.
 - Main area: the focused terminal; optional split view of 2–4 panes, docked by dragging and resizable, layout remembered.
-- Dialogs: new project, new feature, new workspace (create worktree by default in a repository, existing worktree, existing directory, or project root), new/edit agent.
-- A thin strip switches between the Agents and Git tabs. The Git tab has the same collapsible project tree, where selecting a workspace shows its changes and optionally one of its agents beside them. Fetch is on the project, Pull and Push on the selected workspace.
+- Dialogs: new project, new/edit repo, new feature (name, branch, repos, folder), add repo to feature, new workspace (create worktree by default in a repository, existing worktree, existing directory, or repo root), new/edit agent.
+- A thin strip switches between the Agents and Git tabs. The Git tab has a collapsible tree of projects and repos, each repo listing all its workspaces (including those in features), where selecting a workspace shows its changes and optionally one of its agents beside them. Fetch is on the repo, Pull and Push on the selected workspace.
 - A status bar always spans the bottom of the window: agents running, agents needing attention (click to jump to the longest waiting), running Git actions with Cancel, the last Git success, and the focused workspace's branch and changes.
 - Settings: provider executable paths, worktree location, notifications, terminal font/size, theme (dark default).
 - Keyboard: switch agents (e.g. Ctrl+1..9, Ctrl+Tab), new agent, toggle split. Terminal keystrokes win while a terminal is focused.

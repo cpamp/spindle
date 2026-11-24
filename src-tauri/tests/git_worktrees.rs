@@ -1,7 +1,7 @@
 //! Real repositories, filesystem changes, SQLite and PTY sessions. Git setup uses the same
 //! argument-array process boundary as production. No network, credentials or provider accounts.
 use agent_organizer_lib::agents::configuration::{NewAgent, StartMode};
-use agent_organizer_lib::agents::hierarchy::{NewFeature, NewProject, NewWorkspace};
+use agent_organizer_lib::agents::hierarchy::{NewFeature, NewProject, NewRepo, NewWorkspace};
 use agent_organizer_lib::agents::worktrees::{ImportWorktree, NewWorktree, RemoveWorktree};
 use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
 use agent_organizer_lib::domain::{
@@ -43,10 +43,11 @@ impl Env {
             Box::new(NoEvents),
         );
         let project = manager
-            .create_project(NewProject {
+            .create_repo(NewRepo {
                 name: "Repo".into(),
                 root_path: root.to_string_lossy().into(),
                 add_root_workspace: true,
+                project_id: None,
             })
             .unwrap()
             .id;
@@ -60,7 +61,7 @@ impl Env {
     fn create(&self, branch: &str, new_branch: bool) -> Workspace {
         self.manager
             .create_worktree(NewWorktree {
-                project_id: self.project.clone(),
+                repo_id: self.project.clone(),
                 feature_id: None,
                 name: None,
                 branch: branch.into(),
@@ -105,6 +106,161 @@ impl Drop for Env {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
+fn wait_exit(manager: &SessionManager, id: u64) -> SessionStatus {
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let status = manager
+            .list()
+            .into_iter()
+            .find(|s| s.id == id)
+            .unwrap()
+            .status;
+        if matches!(status, SessionStatus::Exited { .. }) {
+            return status;
+        }
+        assert!(Instant::now() < until, "session did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A second committed repository next to the first.
+fn second_repo(env: &Env, name: &str) -> PathBuf {
+    let root = env.dir.join(name);
+    std::fs::create_dir_all(&root).unwrap();
+    run(&root, &["init", "--initial-branch=main"]);
+    run(&root, &["config", "user.name", "Test"]);
+    run(&root, &["config", "user.email", "test@example.invalid"]);
+    run(&root, &["config", "commit.gpgsign", "false"]);
+    std::fs::write(root.join("b.txt"), "b\n").unwrap();
+    run(&root, &["add", "."]);
+    run(&root, &["commit", "-m", "initial"]);
+    root
+}
+
+#[test]
+fn a_feature_spans_repos_in_one_folder() {
+    let env = Env::new();
+    let other_root = second_repo(&env, "other repo");
+    let other = env
+        .manager
+        .create_repo(NewRepo {
+            name: "Other".into(),
+            root_path: other_root.to_string_lossy().into(),
+            add_root_workspace: true,
+            project_id: None,
+        })
+        .unwrap();
+    let project = env
+        .manager
+        .create_project(NewProject {
+            name: "Acme".into(),
+        })
+        .unwrap();
+    // Only repos of the project can join its features.
+    let request = |repo_ids: Vec<String>| NewFeature {
+        project_id: project.id.clone(),
+        name: "Checkout redesign".into(),
+        branch: "feature/checkout".into(),
+        repo_ids,
+        folder: Some(
+            env.dir
+                .join("features")
+                .join("checkout")
+                .to_string_lossy()
+                .into(),
+        ),
+    };
+    assert!(
+        env.manager
+            .create_feature(request(vec![env.project.clone()]))
+            .is_err()
+    );
+    for repo in [&env.project, &other.id] {
+        env.manager
+            .set_repo_project(repo, Some(project.id.clone()))
+            .unwrap();
+    }
+    // The branch already exists in one repo and is new in the other.
+    run(&other_root, &["branch", "feature/checkout"]);
+    let created = env
+        .manager
+        .create_feature(request(vec![env.project.clone(), other.id.clone()]))
+        .unwrap();
+    assert!(created.warnings.is_empty(), "{:?}", created.warnings);
+    let feature = created.feature;
+    let tree = env.manager.tree().unwrap();
+    let members: Vec<_> = tree
+        .workspaces
+        .iter()
+        .filter(|w| w.feature_id.as_deref() == Some(&*feature.id))
+        .collect();
+    assert_eq!(members.len(), 3);
+    let folder = members
+        .iter()
+        .find(|w| w.kind == WorkspaceKind::Feature)
+        .unwrap();
+    assert_eq!(folder.repo_id, None);
+    assert_eq!(folder.path, feature.folder);
+    for worktree in members.iter().filter(|w| w.kind == WorkspaceKind::Worktree) {
+        assert!(Path::new(&worktree.path).starts_with(&feature.folder));
+        assert_eq!(worktree.branch.as_deref(), Some("feature/checkout"));
+        assert_eq!(
+            run(Path::new(&worktree.path), &["branch", "--show-current"]).trim(),
+            "feature/checkout"
+        );
+    }
+    // Adding a repo again is refused; a repo leaving the project leaves the feature too.
+    assert!(
+        env.manager
+            .add_repo_to_feature(&feature.id, &other.id)
+            .is_err()
+    );
+    env.manager.set_repo_project(&other.id, None).unwrap();
+    let tree = env.manager.tree().unwrap();
+    assert_eq!(
+        tree.workspaces
+            .iter()
+            .filter(|w| w.feature_id.as_deref() == Some(&*feature.id))
+            .count(),
+        2
+    );
+    // Back in the project, its saved worktree on the branch rejoins instead of a new one.
+    env.manager
+        .set_repo_project(&other.id, Some(project.id.clone()))
+        .unwrap();
+    let rejoined = env
+        .manager
+        .add_repo_to_feature(&feature.id, &other.id)
+        .unwrap();
+    assert!(Path::new(&rejoined.path).starts_with(&feature.folder));
+    assert_eq!(env.manager.tree().unwrap().workspaces.len(), 5);
+
+    // An agent in the feature folder keeps the feature from being deleted.
+    let folder_workspace = env
+        .manager
+        .tree()
+        .unwrap()
+        .workspaces
+        .into_iter()
+        .find(|w| w.kind == WorkspaceKind::Feature)
+        .unwrap();
+    assert!(env.manager.delete_workspace(&folder_workspace.id).is_err());
+    let agent = env.shell(&folder_workspace);
+    let session = env.manager.start_agent(&agent, StartMode::New).unwrap();
+    assert!(env.manager.delete_feature(&feature.id).is_err());
+    env.manager.stop(session.id).unwrap();
+    wait_exit(&env.manager, session.id);
+    env.manager.delete_feature(&feature.id).unwrap();
+    let tree = env.manager.tree().unwrap();
+    assert!(tree.features.is_empty());
+    assert!(tree.agents.is_empty());
+    // The worktrees stay, ungrouped under their repos, and nothing on disk is deleted.
+    assert_eq!(tree.workspaces.len(), 4);
+    assert!(tree.workspaces.iter().all(|w| w.feature_id.is_none()));
+    assert!(Path::new(&feature.folder).is_dir());
+    env.manager.shutdown();
+}
+
 fn run(path: &Path, args: &[&str]) -> String {
     String::from_utf8(Git::run_at(path, args).unwrap()).unwrap()
 }
@@ -112,17 +268,30 @@ fn run(path: &Path, args: &[&str]) -> String {
 #[test]
 fn create_new_and_existing_list_import_and_persist_with_spaces_and_slashes() {
     let env = Env::new();
+    let project = env
+        .manager
+        .create_project(NewProject {
+            name: "Acme".into(),
+        })
+        .unwrap();
+    env.manager
+        .set_repo_project(&env.project, Some(project.id.clone()))
+        .unwrap();
     let feature = env
         .manager
         .create_feature(NewFeature {
-            project_id: env.project.clone(),
+            project_id: project.id,
             name: "Feature".into(),
+            branch: "feature/unused".into(),
+            repo_ids: vec![],
+            folder: Some(env.dir.join("feature folder").to_string_lossy().into()),
         })
-        .unwrap();
+        .unwrap()
+        .feature;
     let workspace = env
         .manager
         .create_worktree(NewWorktree {
-            project_id: env.project.clone(),
+            repo_id: env.project.clone(),
             feature_id: Some(feature.id.clone()),
             name: Some("Slash branch".into()),
             branch: "feature/new".into(),
@@ -146,7 +315,7 @@ fn create_new_and_existing_list_import_and_persist_with_spaces_and_slashes() {
     let existing = env.create("feature/existing", false);
     assert_eq!(existing.branch.as_deref(), Some("feature/existing"));
     assert!(existing.path.contains("my repo.worktrees"));
-    let repo = env.manager.project_git(&env.project).unwrap().unwrap();
+    let repo = env.manager.repo_git(&env.project).unwrap().unwrap();
     assert_eq!(repo.worktrees.len(), 3);
     assert!(repo.branches.contains(&"feature/new".into()));
     env.manager.delete_workspace(&existing.id).unwrap();
@@ -154,7 +323,7 @@ fn create_new_and_existing_list_import_and_persist_with_spaces_and_slashes() {
     let imported = env
         .manager
         .import_worktree(ImportWorktree {
-            project_id: env.project.clone(),
+            repo_id: env.project.clone(),
             feature_id: None,
             path: existing.path.clone(),
             name: None,
@@ -164,7 +333,7 @@ fn create_new_and_existing_list_import_and_persist_with_spaces_and_slashes() {
     assert!(
         env.manager
             .import_worktree(ImportWorktree {
-                project_id: env.project.clone(),
+                repo_id: env.project.clone(),
                 feature_id: None,
                 path: existing.path,
                 name: None
@@ -188,12 +357,12 @@ fn selected_starting_branch_controls_new_worktree_and_project_default() {
     run(base_path, &["add", "."]);
     run(base_path, &["commit", "-m", "base branch commit"]);
 
-    let repo = env.manager.project_git(&env.project).unwrap().unwrap();
+    let repo = env.manager.repo_git(&env.project).unwrap().unwrap();
     assert_eq!(repo.current_branch.as_deref(), Some("main"));
     let workspace = env
         .manager
         .create_worktree(NewWorktree {
-            project_id: env.project.clone(),
+            repo_id: env.project.clone(),
             feature_id: None,
             name: None,
             branch: "feature/from-base".into(),
@@ -211,15 +380,16 @@ fn selected_starting_branch_controls_new_worktree_and_project_default() {
 
     let linked_project = env
         .manager
-        .create_project(NewProject {
+        .create_repo(NewRepo {
             name: "Linked project".into(),
             root_path: base.path.clone(),
             add_root_workspace: false,
+            project_id: None,
         })
         .unwrap();
     assert_eq!(
         env.manager
-            .project_git(&linked_project.id)
+            .repo_git(&linked_project.id)
             .unwrap()
             .unwrap()
             .current_branch
@@ -229,7 +399,7 @@ fn selected_starting_branch_controls_new_worktree_and_project_default() {
     run(base_path, &["checkout", "--detach"]);
     assert_eq!(
         env.manager
-            .project_git(&linked_project.id)
+            .repo_git(&linked_project.id)
             .unwrap()
             .unwrap()
             .current_branch,
@@ -240,7 +410,7 @@ fn selected_starting_branch_controls_new_worktree_and_project_default() {
         assert!(
             env.manager
                 .create_worktree(NewWorktree {
-                    project_id: env.project.clone(),
+                    repo_id: env.project.clone(),
                     feature_id: None,
                     name: None,
                     branch: "feature/invalid-base".into(),
@@ -253,7 +423,7 @@ fn selected_starting_branch_controls_new_worktree_and_project_default() {
     }
     assert!(
         !env.manager
-            .project_git(&env.project)
+            .repo_git(&env.project)
             .unwrap()
             .unwrap()
             .branches
@@ -336,7 +506,7 @@ fn dirty_removal_requires_confirmation_including_ignored_and_rechecks_preview() 
     assert!(!tree.agents.iter().any(|v| v.id == agent));
     assert!(
         env.manager
-            .project_git(&env.project)
+            .repo_git(&env.project)
             .unwrap()
             .unwrap()
             .branches
@@ -351,10 +521,11 @@ fn running_agent_in_same_folder_under_another_project_blocks_removal() {
     let request = env.remove_request(&w);
     let second = env
         .manager
-        .create_project(NewProject {
+        .create_repo(NewRepo {
             name: "Alias".into(),
             root_path: w.path.clone(),
             add_root_workspace: true,
+            project_id: None,
         })
         .unwrap();
     let alias = env
@@ -363,7 +534,7 @@ fn running_agent_in_same_folder_under_another_project_blocks_removal() {
         .unwrap()
         .workspaces
         .into_iter()
-        .find(|v| v.project_id == second.id)
+        .find(|v| v.repo_id.as_deref() == Some(second.id.as_str()))
         .unwrap();
     let agent = env.shell(&alias);
     let session = env.manager.start_agent(&agent, StartMode::New).unwrap();
@@ -420,7 +591,7 @@ fn externally_deleted_worktree_is_detected_and_pruned_only_on_request() {
             .iter()
             .any(|v| v.id == w.id && v.missing)
     );
-    let repo = env.manager.project_git(&env.project).unwrap().unwrap();
+    let repo = env.manager.repo_git(&env.project).unwrap().unwrap();
     let missing: Vec<_> = repo
         .worktrees
         .iter()
@@ -437,7 +608,7 @@ fn externally_deleted_worktree_is_detected_and_pruned_only_on_request() {
     );
     assert_eq!(
         env.manager
-            .project_git(&env.project)
+            .repo_git(&env.project)
             .unwrap()
             .unwrap()
             .worktrees
@@ -448,7 +619,7 @@ fn externally_deleted_worktree_is_detected_and_pruned_only_on_request() {
     env.manager.prune_worktrees(&env.project, missing).unwrap();
     assert_eq!(
         env.manager
-            .project_git(&env.project)
+            .repo_git(&env.project)
             .unwrap()
             .unwrap()
             .worktrees
@@ -491,7 +662,7 @@ fn branch_deletion_keeps_unmerged_by_default_and_requires_separate_force_consent
     );
     assert!(
         !env.manager
-            .project_git(&env.project)
+            .repo_git(&env.project)
             .unwrap()
             .unwrap()
             .branches
@@ -534,7 +705,7 @@ fn protects_main_locked_invalid_branches_and_existing_directories_and_nonrepos()
         assert!(
             env.manager
                 .create_worktree(NewWorktree {
-                    project_id: env.project.clone(),
+                    repo_id: env.project.clone(),
                     feature_id: None,
                     name: None,
                     branch: branch.into(),
@@ -548,7 +719,7 @@ fn protects_main_locked_invalid_branches_and_existing_directories_and_nonrepos()
     assert!(
         env.manager
             .create_worktree(NewWorktree {
-                project_id: env.project.clone(),
+                repo_id: env.project.clone(),
                 feature_id: None,
                 name: None,
                 branch: "existing/destination".into(),
@@ -561,17 +732,18 @@ fn protects_main_locked_invalid_branches_and_existing_directories_and_nonrepos()
     assert!(env.root.join("tracked file.txt").exists());
     let project = env
         .manager
-        .create_project(NewProject {
+        .create_repo(NewRepo {
             name: "Nonrepo".into(),
             root_path: env.dir.to_string_lossy().into(),
             add_root_workspace: true,
+            project_id: None,
         })
         .unwrap();
-    assert!(env.manager.project_git(&project.id).unwrap().is_none());
+    assert!(env.manager.repo_git(&project.id).unwrap().is_none());
     assert!(
         env.manager
             .create_workspace(NewWorkspace {
-                project_id: env.project.clone(),
+                repo_id: env.project.clone(),
                 feature_id: None,
                 name: None,
                 kind: WorkspaceKind::Worktree,
@@ -600,7 +772,7 @@ fn configured_location_collision_and_ignored_only_removal() {
     assert!(
         env.manager
             .create_worktree(NewWorktree {
-                project_id: env.project.clone(),
+                repo_id: env.project.clone(),
                 feature_id: None,
                 name: None,
                 branch: "a-b".into(),

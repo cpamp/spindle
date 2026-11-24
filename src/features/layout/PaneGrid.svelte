@@ -227,8 +227,8 @@
             <p>Empty pane.</p>
           {:else if treeStore.tree.projects.length === 0}
             <p>No projects yet.</p>
-            <p class="hint">Create a project with + in the sidebar, then add an agent to one of its workspaces.</p>
-            <button class="primary" onclick={() => ui.open({ kind: "project" })}>New project</button>
+            <p class="hint">Add a repo with + in the sidebar, then add an agent to one of its workspaces.</p>
+            <button class="primary" onclick={() => ui.open({ kind: "repo", projectId: null })}>New repo</button>
           {:else}
             <p>No agents yet.</p>
             <p class="hint">Right-click a workspace in the sidebar and choose New agent… (or press Ctrl+Shift+N).</p>

@@ -717,15 +717,16 @@ mod windows {
 #[ignore = "requires installed Claude Code and Codex; run explicitly on Windows"]
 fn phase2_installed_providers_share_directory() {
     use agent_organizer_lib::agents::configuration::{NewAgent, StartMode};
-    use agent_organizer_lib::agents::hierarchy::NewProject;
+    use agent_organizer_lib::agents::hierarchy::NewRepo;
     let manager = manager();
     let cwd = std::env::temp_dir().join(format!("ao-phase2-providers-{}", std::process::id()));
     std::fs::create_dir_all(&cwd).unwrap();
     manager
-        .create_project(NewProject {
+        .create_repo(NewRepo {
             name: "Provider probe".into(),
             root_path: cwd.to_string_lossy().into_owned(),
             add_root_workspace: true,
+            project_id: None,
         })
         .unwrap();
     let workspace_id = manager.tree().unwrap().workspaces[0].id.clone();

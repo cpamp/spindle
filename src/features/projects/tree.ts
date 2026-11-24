@@ -1,7 +1,9 @@
-// Builds the sidebar tree (Project → optional Feature → Workspace → Agent) from flat records.
+// Builds the sidebar tree from flat records: Project → (Feature | Repo) → Workspace → Agent, with
+// repos outside any project at the top level. A workspace in a feature shows under the feature,
+// not its repo, so nothing is listed twice; a feature's own folder holds its feature-level agents.
 
 import type { Agent } from "../../services/agents";
-import type { Feature, Project, Tree, Workspace } from "../../services/projects";
+import type { Feature, Project, Repo, Tree, Workspace } from "../../services/projects";
 import { isLive, type Attention, type AttentionStrength, type SessionInfo } from "../../services/sessions";
 
 export interface AgentNode {
@@ -15,50 +17,63 @@ export interface AttentionRollup {
   count: number;
   strength: AttentionStrength | null;
 }
-export interface WorkspaceNode {
+interface Rollup {
+  running: number;
+  attention: AttentionRollup;
+}
+export interface WorkspaceNode extends Rollup {
   workspace: Workspace;
+  /** Undefined for a feature's folder. */
+  repo: Repo | undefined;
   agents: AgentNode[];
-  running: number;
-  attention: AttentionRollup;
 }
-export interface FeatureNode {
+export interface FeatureNode extends Rollup {
   feature: Feature;
+  /** Where feature-level agents run. Missing only if the saved data is inconsistent. */
+  folder: WorkspaceNode | undefined;
+  /** Its repos' workspaces. */
   workspaces: WorkspaceNode[];
-  running: number;
-  attention: AttentionRollup;
 }
-export interface ProjectNode {
+export interface RepoNode extends Rollup {
+  repo: Repo;
+  /** Workspaces in none of the project's features, shown directly under the repo. */
+  workspaces: WorkspaceNode[];
+}
+export interface ProjectNode extends Rollup {
   project: Project;
   features: FeatureNode[];
-  /** Workspaces with no feature, shown directly under the project. */
-  workspaces: WorkspaceNode[];
-  running: number;
-  attention: AttentionRollup;
-  /** Totals for delete confirmations. */
-  workspaceCount: number;
-  agentCount: number;
+  repos: RepoNode[];
 }
-
-const sum = (nodes: { running: number }[]) => nodes.reduce((n, node) => n + node.running, 0);
+export interface TreeNodes {
+  projects: ProjectNode[];
+  /** Repos outside any project, after the projects. */
+  repos: RepoNode[];
+}
 
 const NO_ATTENTION: AttentionRollup = { count: 0, strength: null };
 
-function rollUp(items: { strength: AttentionStrength | null; count: number }[]): AttentionRollup {
-  return items.reduce<AttentionRollup>(
-    (total, item) => ({
-      count: total.count + item.count,
-      strength: total.strength === "hook" || item.strength === "hook" ? "hook" : (total.strength ?? item.strength),
+function rollUp(nodes: Rollup[]): Rollup {
+  return nodes.reduce<Rollup>(
+    (total, node) => ({
+      running: total.running + node.running,
+      attention: {
+        count: total.attention.count + node.attention.count,
+        strength:
+          total.attention.strength === "hook" || node.attention.strength === "hook"
+            ? "hook"
+            : (total.attention.strength ?? node.attention.strength),
+      },
     }),
-    NO_ATTENTION,
+    { running: 0, attention: NO_ATTENTION },
   );
 }
 
-const agentRollup = (agents: AgentNode[]) =>
-  rollUp(agents.map((a) => ({ count: a.attention ? 1 : 0, strength: a.attention?.strength ?? null })));
-
-export function buildTree(tree: Tree, sessions: SessionInfo[]): ProjectNode[] {
+export function buildTree(tree: Tree, sessions: SessionInfo[]): TreeNodes {
   const sessionOf = new Map<string, SessionInfo>();
   for (const s of sessions) if (s.agentId) sessionOf.set(s.agentId, s); // newest wins
+  const repoOf = new Map(tree.repos.map((r) => [r.id, r]));
+  const featureOf = new Map(tree.features.map((f) => [f.id, f]));
+
   const workspaceNode = (workspace: Workspace): WorkspaceNode => {
     const agents = tree.agents
       .filter((a) => a.workspaceId === workspace.id)
@@ -67,32 +82,77 @@ export function buildTree(tree: Tree, sessions: SessionInfo[]): ProjectNode[] {
         const live = session ? isLive(session) : false;
         return { agent, session, live, attention: live ? (session?.attention ?? null) : null };
       });
-    return { workspace, agents, running: agents.filter((a) => a.live).length, attention: agentRollup(agents) };
-  };
-  return tree.projects.map((project) => {
-    const all = tree.workspaces.filter((w) => w.projectId === project.id).map(workspaceNode);
-    const features = tree.features
-      .filter((f) => f.projectId === project.id)
-      .map((feature) => {
-        const workspaces = all.filter((w) => w.workspace.featureId === feature.id);
-        return { feature, workspaces, running: sum(workspaces), attention: rollUp(workspaces.map((w) => w.attention)) };
-      });
     return {
-      project,
-      features,
-      workspaces: all.filter((w) => w.workspace.featureId === null),
-      running: sum(all),
-      attention: rollUp(all.map((w) => w.attention)),
-      workspaceCount: all.length,
-      agentCount: all.reduce((n, w) => n + w.agents.length, 0),
+      workspace,
+      repo: workspace.repoId ? repoOf.get(workspace.repoId) : undefined,
+      agents,
+      running: agents.filter((a) => a.live).length,
+      attention: {
+        count: agents.filter((a) => a.attention).length,
+        strength: agents.some((a) => a.attention?.strength === "hook")
+          ? "hook"
+          : agents.some((a) => a.attention)
+            ? "fallback"
+            : null,
+      },
     };
+  };
+  const workspaces = tree.workspaces.map(workspaceNode);
+  /** The feature a workspace shows under: only one of its repo's project (the backend's rule too). */
+  const shownFeature = (node: WorkspaceNode): string | null => {
+    const feature = node.workspace.featureId ? featureOf.get(node.workspace.featureId) : undefined;
+    if (!feature) return null;
+    if (node.workspace.kind === "feature") return feature.id;
+    return node.repo?.projectId === feature.projectId ? feature.id : null;
+  };
+
+  const repoNode = (repo: Repo): RepoNode => {
+    const own = workspaces.filter((w) => w.workspace.repoId === repo.id && shownFeature(w) === null);
+    return { repo, workspaces: own, ...rollUp(own) };
+  };
+  const featureNode = (feature: Feature): FeatureNode => {
+    const members = workspaces.filter((w) => shownFeature(w) === feature.id);
+    const folder = members.find((w) => w.workspace.kind === "feature");
+    return {
+      feature,
+      folder,
+      workspaces: members.filter((w) => w !== folder).sort((a, b) => repoName(a).localeCompare(repoName(b))),
+      ...rollUp(members),
+    };
+  };
+
+  const projects = tree.projects.map((project) => {
+    const features = tree.features.filter((f) => f.projectId === project.id).map(featureNode);
+    const repos = tree.repos.filter((r) => r.projectId === project.id).map(repoNode);
+    return { project, features, repos, ...rollUp([...features, ...repos]) };
   });
+  const known = new Set(tree.projects.map((p) => p.id));
+  const repos = tree.repos.filter((r) => !r.projectId || !known.has(r.projectId)).map(repoNode);
+  return { projects, repos };
 }
 
+/** How a feature labels a member workspace: by its repo. */
+export const repoName = (node: WorkspaceNode): string => node.repo?.name ?? node.workspace.name;
+
+const agentIds = (nodes: (WorkspaceNode | undefined)[]) => nodes.flatMap((w) => w?.agents.map((a) => a.agent.id) ?? []);
+const repoAgents = (repo: RepoNode) => agentIds(repo.workspaces);
+
 /** Agents in sidebar order (what Ctrl+1..9 and Ctrl+Tab step through), collapsed nodes included. */
-export function agentOrder(projects: ProjectNode[]): string[] {
-  const ids = (workspaces: WorkspaceNode[]) => workspaces.flatMap((w) => w.agents.map((a) => a.agent.id));
-  return projects.flatMap((p) => [...p.features.flatMap((f) => ids(f.workspaces)), ...ids(p.workspaces)]);
+export function agentOrder(nodes: TreeNodes): string[] {
+  return [
+    ...nodes.projects.flatMap((p) => [
+      ...p.features.flatMap((f) => agentIds([f.folder, ...f.workspaces])),
+      ...p.repos.flatMap(repoAgents),
+    ]),
+    ...nodes.repos.flatMap(repoAgents),
+  ];
+}
+
+/** Every workspace of a repo, including those shown under features: what the Git tab lists. */
+export function repoWorkspaces(tree: Tree, sessions: SessionInfo[], repoId: string): WorkspaceNode[] {
+  const nodes = buildTree(tree, sessions);
+  const all = [...nodes.projects.flatMap((p) => [...p.features.flatMap((f) => f.workspaces), ...p.repos.flatMap((r) => r.workspaces)]), ...nodes.repos.flatMap((r) => r.workspaces)];
+  return all.filter((w) => w.workspace.repoId === repoId);
 }
 
 export function plural(count: number, noun: string): string {

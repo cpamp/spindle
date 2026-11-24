@@ -73,7 +73,7 @@ describe("dotState", () => {
   it("separates clean exits from failures and user stops", () => {
     expect(dotState(undefined)).toBe("stopped");
     expect(dotState(with_({ state: "running" }))).toBe("running");
-    expect(dotState(with_({ state: "running" }, "working"))).toBe("running");
+    expect(dotState(with_({ state: "running" }, "working"))).toBe("working");
     expect(dotState(with_({ state: "running" }, "idle"))).toBe("idle");
     expect(dotState(with_({ state: "stopping" }))).toBe("stopping");
     expect(dotState(with_({ state: "exited", code: 0, stopped: false }))).toBe("exited");

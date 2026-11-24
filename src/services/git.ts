@@ -58,7 +58,7 @@ export type FileSides =
   | { kind: "unavailable"; reason: string };
 /** An action that changes files under running agents asks first, and this is the question. */
 export type GuardedAction = { kind: "done" } | { kind: "agentsRunning"; agents: string[] };
-export const projectGit = (id: string) => invoke<Repository | null>("project_git", { id });
+export const repoGit = (id: string) => invoke<Repository | null>("repo_git", { id });
 export const workspaceGit = (id: string) => invoke<GitStatus | null>("workspace_git", { id });
 export const workspaceChanges = (id: string) => invoke<WorkspaceChanges | null>("workspace_changes", { id });
 export const filePatch = (id: string, path: string, originalPath: string | null) =>
@@ -73,18 +73,18 @@ export const commit = (id: string, message: string) => invoke<string>("commit", 
 export const onWorkspaceChanged = (handler: (workspaceId: string) => void): Promise<UnlistenFn> =>
   listen<string>("workspace-changed", (event) => handler(event.payload));
 export const createWorktree = (request: {
-  projectId: string; featureId: string | null; name: string | null;
+  repoId: string; featureId: string | null; name: string | null;
   branch: string; newBranch: boolean; baseBranch?: string; path: string | null;
 }) => invoke<Workspace>("create_worktree", { request });
 export const importWorktree = (request: {
-  projectId: string; featureId: string | null; name: string | null; path: string;
+  repoId: string; featureId: string | null; name: string | null; path: string;
 }) => invoke<Workspace>("import_worktree", { request });
 export const previewRemoval = (id: string) => invoke<RemovalPreview>("preview_worktree_removal", { id });
 export const removeWorktree = (request: {
   preview: RemovalPreview; confirmChanges: boolean; deleteBranch: boolean; confirmUnmergedBranch: boolean;
 }) => invoke<{ warning: string | null }>("remove_worktree", { request });
-export const pruneWorktrees = (projectId: string, expectedPaths: string[]) =>
-  invoke<void>("prune_worktrees", { projectId, expectedPaths });
+export const pruneWorktrees = (repoId: string, expectedPaths: string[]) =>
+  invoke<void>("prune_worktrees", { repoId, expectedPaths });
 
 export interface GitOperation {
   id: string;

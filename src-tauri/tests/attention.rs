@@ -2,7 +2,7 @@
 //! manager → session state and notifications, plus the BEL and quiet fallbacks from real PTYs.
 
 use agent_organizer_lib::agents::configuration::{AgentUpdate, NewAgent, StartMode};
-use agent_organizer_lib::agents::hierarchy::NewProject;
+use agent_organizer_lib::agents::hierarchy::NewRepo;
 use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
 use agent_organizer_lib::domain::{
     Activity, Agent, AttentionReason, ProviderId, SessionId, SessionInfo, SessionStatus, Strength,
@@ -65,10 +65,11 @@ impl Env {
             .enable_attention_hooks(HELPER.into(), dir.join("attention"))
             .unwrap();
         let project = manager
-            .create_project(NewProject {
+            .create_repo(NewRepo {
                 name: "Project".into(),
                 root_path: dir.to_string_lossy().into_owned(),
                 add_root_workspace: true,
+                project_id: None,
             })
             .unwrap();
         let workspace_id = manager
@@ -76,7 +77,7 @@ impl Env {
             .unwrap()
             .workspaces
             .into_iter()
-            .find(|w| w.project_id == project.id)
+            .find(|w| w.repo_id.as_deref() == Some(project.id.as_str()))
             .unwrap()
             .id;
         // The window is focused, but no agent is selected.

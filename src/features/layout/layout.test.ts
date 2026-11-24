@@ -17,6 +17,7 @@ import {
   selectionTarget,
   toggleLock,
   trackFocus,
+  upgradeProjectLocks,
   parseLayout,
   serializeLayout,
   showAgent,
@@ -176,14 +177,16 @@ describe("pane layout", () => {
   });
 
   describe("scoped locks", () => {
-    // a and b share workspace w1 in feature f1; c is in w2, outside any feature; all three are in p1.
-    // x is in another project.
+    // a and b share workspace w1 of repo r1, in feature f1; c is in r1's w2, outside any feature;
+    // d is in feature f1 too, but in repo r2's w3; all of them are in project p1. x is in another
+    // project; f runs in f1's own folder, which has no repo.
     const places: Record<string, AgentPlace> = {
-      a: { agent: "a", workspace: "w1", feature: "f1", project: "p1" },
-      b: { agent: "b", workspace: "w1", feature: "f1", project: "p1" },
-      c: { agent: "c", workspace: "w2", feature: null, project: "p1" },
-      d: { agent: "d", workspace: "w3", feature: "f1", project: "p1" },
-      x: { agent: "x", workspace: "w9", feature: null, project: "p2" },
+      a: { agent: "a", workspace: "w1", feature: "f1", repo: "r1", project: "p1" },
+      b: { agent: "b", workspace: "w1", feature: "f1", repo: "r1", project: "p1" },
+      c: { agent: "c", workspace: "w2", feature: null, repo: "r1", project: "p1" },
+      d: { agent: "d", workspace: "w3", feature: "f1", repo: "r2", project: "p1" },
+      x: { agent: "x", workspace: "w9", feature: null, repo: "r9", project: "p2" },
+      f: { agent: "f", workspace: "wf", feature: "f1", repo: null, project: "p1" },
     };
     const placeOf = (id: string) => places[id];
     /** Panes showing a and x, with a's pane focused and locked at `scope`. */
@@ -195,10 +198,11 @@ describe("pane layout", () => {
 
     it("lets in only agents inside the lock, sending others to an unlocked pane", () => {
       const cases: [LockScope, string[], string[]][] = [
-        ["agent", [], ["b", "c", "d"]],
-        ["workspace", ["b"], ["c", "d"]],
-        ["feature", ["b", "d"], ["c"]],
-        ["project", ["b", "c", "d"], []],
+        ["agent", [], ["b", "c", "d", "f"]],
+        ["workspace", ["b"], ["c", "d", "f"]],
+        ["feature", ["b", "d", "f"], ["c"]],
+        ["repo", ["b", "c"], ["d", "f"]],
+        ["project", ["b", "c", "d", "f"], []],
       ];
       for (const [scope, inside, outside] of cases) {
         const l = lockedTo(scope);
@@ -238,8 +242,10 @@ describe("pane layout", () => {
       expect(selectionTarget(l, "x2", placeOf)).toBe(l.focused);
     });
 
-    it("can't lock to a feature the workspace isn't in", () => {
+    it("can't lock to a feature the workspace isn't in, or a repo a feature folder lacks", () => {
       expect(lockFor(places.c as AgentPlace, "feature")).toBeNull();
+      expect(lockFor(places.f as AgentPlace, "repo")).toBeNull();
+      expect(lockFor({ ...(places.c as AgentPlace), project: null }, "project")).toBeNull();
       expect(lockFor(places.c as AgentPlace, "project")).toEqual({ scope: "project", id: "p1" });
     });
 
@@ -248,6 +254,14 @@ describe("pane layout", () => {
       const widened = setLock(l, l.focused, { scope: "project", id: "p1" });
       expect(widened.panes[l.focused]?.lock).toEqual({ scope: "project", id: "p1" });
       expect(setLock(widened, l.focused, null).panes[l.focused]?.lock).toBeNull();
+    });
+
+    it("turns locks on old projects, now repos, into repo locks", () => {
+      const l = setLock(lockedTo("agent"), 0, { scope: "project", id: "r1" });
+      const upgraded = upgradeProjectLocks(l, new Set(["r1"]));
+      expect(upgraded.panes[0]?.lock).toEqual({ scope: "repo", id: "r1" });
+      expect(upgradeProjectLocks(upgraded, new Set(["r1"]))).toBe(upgraded);
+      expect(upgradeProjectLocks(l, new Set(["other"]))).toBe(l);
     });
 
     it("saves the scope", () => {

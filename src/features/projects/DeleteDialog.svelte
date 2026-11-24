@@ -2,7 +2,7 @@
   import { untrack } from "svelte";
   import FormDialog from "../../components/FormDialog.svelte";
   import { removeAgent } from "../../services/agents";
-  import { deleteFeature, deleteProject, deleteWorkspace } from "../../services/projects";
+  import { deleteFeature, deleteProject, deleteRepo, deleteWorkspace } from "../../services/projects";
   import { treeStore } from "../../state/tree.svelte";
   import type { DeleteTarget } from "../../state/ui.svelte";
   import { plural } from "./tree";
@@ -12,19 +12,36 @@
   const { tree } = treeStore;
 
   const agentsIn = (workspaceIds: string[]) => tree.agents.filter((a) => workspaceIds.includes(a.workspaceId));
+  /** Workspaces of a feature's own folder: deleting the feature forgets them and their agents. */
+  const folderOf = (featureIds: string[]) =>
+    tree.workspaces.filter((w) => w.kind === "feature" && w.featureId && featureIds.includes(w.featureId)).map((w) => w.id);
+  const folderAgents = (featureIds: string[]) => {
+    const count = agentsIn(folderOf(featureIds)).length;
+    return count ? ` and forgets ${plural(count, "feature-level agent")}` : "";
+  };
   const summary = (() => {
     switch (t.kind) {
       case "project": {
-        const workspaces = tree.workspaces.filter((w) => w.projectId === t.project.id).map((w) => w.id);
-        const features = tree.features.filter((f) => f.projectId === t.project.id).length;
+        const repos = tree.repos.filter((r) => r.projectId === t.project.id).length;
+        const features = tree.features.filter((f) => f.projectId === t.project.id).map((f) => f.id);
         return {
           name: t.project.name,
-          detail: `Removes the project, ${plural(features, "feature")}, ${plural(workspaces.length, "workspace")} and ${plural(agentsIn(workspaces).length, "agent")} from Agent Organizer.`,
+          detail: `Removes the project and its ${plural(features.length, "feature")}${folderAgents(features)}. Its ${plural(repos, "repo")} stay, outside any project.`,
+        };
+      }
+      case "repo": {
+        const workspaces = tree.workspaces.filter((w) => w.repoId === t.repo.id).map((w) => w.id);
+        return {
+          name: t.repo.name,
+          detail: `Removes the repo, ${plural(workspaces.length, "workspace")} and ${plural(agentsIn(workspaces).length, "agent")} from Agent Organizer, including its workspaces in features.`,
         };
       }
       case "feature": {
-        const workspaces = tree.workspaces.filter((w) => w.featureId === t.feature.id).length;
-        return { name: t.feature.name, detail: `Its ${plural(workspaces, "workspace")} move directly under the project.` };
+        const workspaces = tree.workspaces.filter((w) => w.featureId === t.feature.id && w.kind !== "feature").length;
+        return {
+          name: t.feature.name,
+          detail: `Its ${plural(workspaces, "workspace")} move back under their repos${folderAgents([t.feature.id])}. The folder ${t.feature.folder} stays.`,
+        };
       }
       case "workspace":
         return {
@@ -40,6 +57,9 @@
     switch (t.kind) {
       case "project":
         await deleteProject(t.project.id);
+        break;
+      case "repo":
+        await deleteRepo(t.repo.id);
         break;
       case "feature":
         await deleteFeature(t.feature.id);

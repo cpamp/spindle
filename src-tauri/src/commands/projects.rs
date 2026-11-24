@@ -1,9 +1,7 @@
 use super::user_error;
 use crate::agents::SessionManager;
-use crate::agents::hierarchy::{
-    NewFeature, NewProject, NewWorkspace, ProjectUpdate, WorkspaceUpdate,
-};
-use crate::domain::{Feature, Project, Tree, Workspace};
+use crate::agents::hierarchy::{NewProject, NewRepo, NewWorkspace, RepoUpdate, WorkspaceUpdate};
+use crate::domain::{Project, Repo, Tree, Workspace};
 use tauri::State;
 
 type CommandResult<T> = Result<T, String>;
@@ -21,23 +19,53 @@ pub async fn create_project(
     manager.create_project(request).map_err(user_error)
 }
 #[tauri::command]
-pub async fn update_project(
+pub async fn rename_project(
     manager: State<'_, SessionManager>,
     id: String,
-    update: ProjectUpdate,
-) -> CommandResult<Project> {
-    manager.update_project(&id, update).map_err(user_error)
+    name: String,
+) -> CommandResult<()> {
+    manager.rename_project(&id, &name).map_err(user_error)
 }
 #[tauri::command]
 pub async fn delete_project(manager: State<'_, SessionManager>, id: String) -> CommandResult<()> {
     manager.delete_project(&id).map_err(user_error)
 }
 #[tauri::command]
-pub async fn create_feature(
+pub async fn create_repo(
     manager: State<'_, SessionManager>,
-    request: NewFeature,
-) -> CommandResult<Feature> {
-    manager.create_feature(request).map_err(user_error)
+    request: NewRepo,
+) -> CommandResult<Repo> {
+    manager.create_repo(request).map_err(user_error)
+}
+#[tauri::command]
+pub async fn update_repo(
+    manager: State<'_, SessionManager>,
+    id: String,
+    update: RepoUpdate,
+) -> CommandResult<Repo> {
+    manager.update_repo(&id, update).map_err(user_error)
+}
+#[tauri::command]
+pub async fn set_repo_project(
+    manager: State<'_, SessionManager>,
+    id: String,
+    project_id: Option<String>,
+) -> CommandResult<()> {
+    manager
+        .set_repo_project(&id, project_id)
+        .map_err(user_error)
+}
+#[tauri::command]
+pub async fn delete_repo(manager: State<'_, SessionManager>, id: String) -> CommandResult<()> {
+    manager.delete_repo(&id).map_err(user_error)
+}
+/// Where a new feature's folder goes by default.
+#[tauri::command]
+pub async fn feature_base(manager: State<'_, SessionManager>) -> CommandResult<String> {
+    manager
+        .feature_base()
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(user_error)
 }
 #[tauri::command]
 pub async fn rename_feature(
@@ -65,6 +93,16 @@ pub async fn update_workspace(
     update: WorkspaceUpdate,
 ) -> CommandResult<Workspace> {
     manager.update_workspace(&id, update).map_err(user_error)
+}
+#[tauri::command]
+pub async fn set_workspace_feature(
+    manager: State<'_, SessionManager>,
+    id: String,
+    feature_id: Option<String>,
+) -> CommandResult<Workspace> {
+    manager
+        .set_workspace_feature(&id, feature_id)
+        .map_err(user_error)
 }
 #[tauri::command]
 pub async fn open_workspace_folder(

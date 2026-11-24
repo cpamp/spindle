@@ -3,12 +3,13 @@
 
 use agent_organizer_lib::agents::configuration::{AgentUpdate, NewAgent, StartMode};
 use agent_organizer_lib::agents::hierarchy::{
-    NewFeature, NewProject, NewWorkspace, ProjectUpdate, WorkspaceUpdate,
+    NewFeature, NewProject, NewRepo, NewWorkspace, RepoUpdate, WorkspaceUpdate,
 };
 use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
 use agent_organizer_lib::domain::{
-    Agent, AppSettings, AppearanceSettings, NotificationSettings, ProviderId, ProviderSettings,
-    SessionInfo, SessionStatus, TerminalSettings, Theme, Workspace, WorkspaceKind,
+    Agent, AppSettings, AppearanceSettings, Feature, NotificationSettings, ProviderId,
+    ProviderSettings, SessionInfo, SessionStatus, TerminalSettings, Theme, Workspace,
+    WorkspaceKind,
 };
 use agent_organizer_lib::storage::Store;
 use std::collections::BTreeMap;
@@ -32,6 +33,10 @@ impl Env {
     fn start_app(&self) -> SessionManager {
         let store = Store::open(&self.0.join("agent-organizer.sqlite3")).unwrap();
         SessionManager::new(ProviderRegistry::builtin(), store, Box::new(NoEvents))
+    }
+    /// A path in the test folder that doesn't exist yet.
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).to_string_lossy().into_owned()
     }
     fn folder(&self, name: &str) -> String {
         let dir = self.0.join(name);
@@ -63,10 +68,11 @@ fn shell_agent(workspace_id: &str) -> NewAgent {
 /// A project rooted at `root` with its root workspace.
 fn project_with_root(manager: &SessionManager, root: &str) -> (String, Workspace) {
     let project = manager
-        .create_project(NewProject {
+        .create_repo(NewRepo {
             name: "Project".into(),
             root_path: root.into(),
             add_root_workspace: true,
+            project_id: None,
         })
         .unwrap();
     let workspace = manager
@@ -74,20 +80,47 @@ fn project_with_root(manager: &SessionManager, root: &str) -> (String, Workspace
         .unwrap()
         .workspaces
         .into_iter()
-        .find(|w| w.project_id == project.id)
+        .find(|w| w.repo_id.as_deref() == Some(project.id.as_str()))
         .unwrap();
     (project.id, workspace)
 }
 
+/// A feature (with no repos, so no Git needed) in a new project that `repo_id` is moved into.
+fn feature_for_repo(
+    manager: &SessionManager,
+    repo_id: &str,
+    name: &str,
+    folder: String,
+) -> Feature {
+    let project = manager
+        .create_project(NewProject {
+            name: format!("{name} project"),
+        })
+        .unwrap();
+    manager
+        .set_repo_project(repo_id, Some(project.id.clone()))
+        .unwrap();
+    manager
+        .create_feature(NewFeature {
+            project_id: project.id,
+            name: name.into(),
+            branch: "feature/x".into(),
+            repo_ids: vec![],
+            folder: Some(folder),
+        })
+        .unwrap()
+        .feature
+}
+
 fn plain_workspace(
     manager: &SessionManager,
-    project_id: &str,
+    repo_id: &str,
     feature_id: Option<&str>,
     path: &str,
 ) -> Workspace {
     manager
         .create_workspace(NewWorkspace {
-            project_id: project_id.into(),
+            repo_id: repo_id.into(),
             feature_id: feature_id.map(String::from),
             name: None,
             kind: WorkspaceKind::Plain,
@@ -298,18 +331,14 @@ fn everything_reappears_after_restart() {
     let (tree, settings) = {
         let manager = env.start_app();
         let (project_id, root) = project_with_root(&manager, &root_dir);
-        let feature = manager
-            .create_feature(NewFeature {
-                project_id: project_id.clone(),
-                name: "Login flow".into(),
-            })
-            .unwrap();
+        let feature = feature_for_repo(&manager, &project_id, "Login flow", env.path("login flow"));
         let plain = plain_workspace(&manager, &project_id, Some(&feature.id), &other_dir);
         manager
-            .create_project(NewProject {
+            .create_repo(NewRepo {
                 name: "Second".into(),
                 root_path: other_dir.clone(),
                 add_root_workspace: false,
+                project_id: None,
             })
             .unwrap();
         let mut claude = shell_agent(&root.id);
@@ -324,6 +353,7 @@ fn everything_reappears_after_restart() {
         let plain_agent = manager.create_agent(shell_agent(&plain.id)).unwrap();
         let settings = AppSettings {
             worktree_location: None,
+            feature_location: None,
             provider_paths: ProviderSettings {
                 claude_code: Some(r"C:\Tools\claude.exe".into()),
                 codex: None,
@@ -353,9 +383,11 @@ fn everything_reappears_after_restart() {
         manager.shutdown();
         (tree, settings)
     };
-    assert_eq!(tree.projects.len(), 2);
+    assert_eq!(tree.projects.len(), 1);
+    assert_eq!(tree.repos.len(), 2);
     assert_eq!(tree.features.len(), 1);
-    assert_eq!(tree.workspaces.len(), 2);
+    // The root, the plain folder and the feature's folder.
+    assert_eq!(tree.workspaces.len(), 3);
     assert_eq!(tree.agents.len(), 2);
 
     let manager = env.start_app();
@@ -540,19 +572,14 @@ fn deleting_refuses_running_agents_and_never_touches_disk() {
     let keep = Path::new(&other_dir).join("keep.txt");
     std::fs::write(&keep, "user data").unwrap();
     let (project_id, root) = project_with_root(&manager, &root_dir);
-    let feature = manager
-        .create_feature(NewFeature {
-            project_id: project_id.clone(),
-            name: "F".into(),
-        })
-        .unwrap();
+    let feature = feature_for_repo(&manager, &project_id, "F", env.path("f"));
     let plain = plain_workspace(&manager, &project_id, Some(&feature.id), &other_dir);
     let running = manager.create_agent(shell_agent(&plain.id)).unwrap();
     let idle = manager.create_agent(shell_agent(&root.id)).unwrap();
     let session = manager.start_agent(&running.id, StartMode::New).unwrap();
 
     assert!(message(manager.delete_workspace(&plain.id)).contains("Stop"));
-    assert!(message(manager.delete_project(&project_id)).contains("Stop"));
+    assert!(message(manager.delete_repo(&project_id)).contains("Stop"));
     // A feature only groups; deleting it leaves the workspace (and its running agent) alone.
     manager.delete_feature(&feature.id).unwrap();
     let tree = manager.tree().unwrap();
@@ -578,7 +605,12 @@ fn deleting_refuses_running_agents_and_never_touches_disk() {
         manager.list().is_empty(),
         "the finished terminal goes with its agent"
     );
-    manager.delete_project(&project_id).unwrap();
+    manager.delete_repo(&project_id).unwrap();
+    let tree = manager.tree().unwrap();
+    let project = tree.projects[0].id.clone();
+    assert!(tree.repos.is_empty() && tree.workspaces.is_empty() && tree.agents.is_empty());
+    // The project only groups; deleting it never touched a repo.
+    manager.delete_project(&project).unwrap();
     assert_eq!(manager.tree().unwrap(), Default::default());
     assert!(Path::new(&root_dir).is_dir());
     assert_eq!(std::fs::read_to_string(&keep).unwrap(), "user data");
@@ -591,8 +623,8 @@ fn hierarchy_rules() {
     let manager = env.start_app();
     let root_dir = env.folder("repo");
     let (project_id, root) = project_with_root(&manager, &root_dir);
-    let new_root = |project_id: &str| NewWorkspace {
-        project_id: project_id.into(),
+    let new_root = |repo_id: &str| NewWorkspace {
+        repo_id: repo_id.into(),
         feature_id: None,
         name: None,
         kind: WorkspaceKind::Main,
@@ -618,18 +650,14 @@ fn hierarchy_rules() {
 
     // Features belong to one project.
     let other = manager
-        .create_project(NewProject {
+        .create_repo(NewRepo {
             name: "Other".into(),
             root_path: env.folder("other"),
             add_root_workspace: false,
+            project_id: None,
         })
         .unwrap();
-    let foreign = manager
-        .create_feature(NewFeature {
-            project_id: other.id.clone(),
-            name: "Foreign".into(),
-        })
-        .unwrap();
+    let foreign = feature_for_repo(&manager, &other.id, "Foreign", env.path("foreign"));
     let mut grouped = plain(&env.folder("x"));
     grouped.feature_id = Some(foreign.id.clone());
     assert!(manager.create_workspace(grouped).is_err());
@@ -650,9 +678,9 @@ fn hierarchy_rules() {
     );
     let moved_root = env.folder("moved root");
     let renamed = manager
-        .update_project(
+        .update_repo(
             &project_id,
-            ProjectUpdate {
+            RepoUpdate {
                 name: "Renamed".into(),
                 root_path: moved_root.clone(),
                 default_branch: Some(" develop ".into()),
@@ -664,21 +692,19 @@ fn hierarchy_rules() {
     let root_now = tree.workspaces.iter().find(|w| w.id == root.id).unwrap();
     assert_eq!(root_now.path, renamed.root_path);
     assert!(root_now.path.ends_with("moved root"));
-    assert!(tree.projects.iter().any(|p| p.name == "Renamed"));
+    assert!(tree.repos.iter().any(|p| p.name == "Renamed"));
 
     // Moving the root is refused while an agent runs there; renaming is fine.
     let agent = manager.create_agent(shell_agent(&root.id)).unwrap();
     let session = manager.start_agent(&agent.id, StartMode::New).unwrap();
-    let back = |name: &str, path: &str| ProjectUpdate {
+    let back = |name: &str, path: &str| RepoUpdate {
         name: name.into(),
         root_path: path.into(),
         default_branch: Some("  ".into()),
     };
-    assert!(
-        message(manager.update_project(&project_id, back("Again", &root_dir))).contains("Stop")
-    );
+    assert!(message(manager.update_repo(&project_id, back("Again", &root_dir))).contains("Stop"));
     let again = manager
-        .update_project(&project_id, back("Again", &root_now.path))
+        .update_repo(&project_id, back("Again", &root_now.path))
         .unwrap();
     assert_eq!(again.default_branch, None);
     manager.stop(session.id).unwrap();

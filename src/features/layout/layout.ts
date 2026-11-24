@@ -7,13 +7,13 @@ export type Direction = "row" | "column";
 export type Side = "left" | "right" | "top" | "bottom";
 
 /** What a locked pane is held to, narrowest first. */
-export type LockScope = "agent" | "workspace" | "feature" | "project";
-export const LOCK_SCOPES: readonly LockScope[] = ["agent", "workspace", "feature", "project"];
+export type LockScope = "agent" | "workspace" | "feature" | "repo" | "project";
+export const LOCK_SCOPES: readonly LockScope[] = ["agent", "workspace", "feature", "repo", "project"];
 
-/** A pane only shows agents inside this agent, workspace, feature or project. */
+/** A pane only shows agents inside this agent, workspace, feature, repo or project. */
 export interface PaneLock {
   scope: LockScope;
-  /** The ID of the agent, workspace, feature or project. */
+  /** The ID of the agent, workspace, feature, repo or project. */
   id: string;
 }
 
@@ -23,7 +23,10 @@ export interface AgentPlace {
   workspace: string;
   /** Null for a workspace outside any feature, which can't be locked to by feature. */
   feature: string | null;
-  project: string;
+  /** Null for a feature's own folder, which belongs to no repo. */
+  repo: string | null;
+  /** Null for a repo outside any project. */
+  project: string | null;
 }
 export type PlaceOf = (agentId: string) => AgentPlace | undefined;
 const nowhere: PlaceOf = () => undefined;
@@ -359,7 +362,7 @@ export function trackFocus(layout: Layout): Layout {
   return { ...layout, recent: [id, ...layout.recent.filter((r) => r !== id && known.has(r))] };
 }
 
-/** The lock holding a pane to this agent's place at `scope`; null if it has no feature to hold to. */
+/** The lock holding a pane to this agent's place at `scope`; null if it has nothing there to hold to. */
 export function lockFor(place: AgentPlace, scope: LockScope): PaneLock | null {
   const id = place[scope];
   return id === null ? null : { scope, id };
@@ -375,7 +378,7 @@ export function lockAllows(lock: PaneLock | null, agentId: string | null, placeO
 
 /**
  * The index of the pane that a selected agent goes to. A pane locked to the agent's workspace,
- * feature or project claims it first (the narrowest lock, then the last used), since that is what
+ * feature, repo or project claims it first (the narrowest lock, then the last used), since that is what
  * the lock is for. Otherwise the focused pane if it's unlocked, or else the last used unlocked one.
  */
 export function selectionTarget(layout: Layout, agentId: string | null = null, placeOf: PlaceOf = nowhere): number {
@@ -454,7 +457,21 @@ export function closePane(layout: Layout, index: number): Layout {
   return keepOneUnlocked(withTree(layout, root, panes, focused));
 }
 
-/** Empties panes whose agent no longer exists (deleted, or its project removed), which unlocks them. */
+/**
+ * Saved layouts from before projects grouped repos lock "project"s that are repos now, under the
+ * same IDs. Those become repo locks. The same layout comes back when there are none.
+ */
+export function upgradeProjectLocks(layout: Layout, repoIds: ReadonlySet<string>): Layout {
+  if (!layout.panes.some((p) => p.lock?.scope === "project" && repoIds.has(p.lock.id))) return layout;
+  return {
+    ...layout,
+    panes: layout.panes.map((p) =>
+      p.lock?.scope === "project" && repoIds.has(p.lock.id) ? { ...p, lock: { scope: "repo", id: p.lock.id } } : p,
+    ),
+  };
+}
+
+/** Empties panes whose agent no longer exists (deleted, or its repo removed), which unlocks them. */
 export function forgetMissingAgents(layout: Layout, known: ReadonlySet<string>): Layout {
   if (layout.panes.every((p) => p.agentId === null || known.has(p.agentId))) return layout;
   const panes = layout.panes.map((p) => (p.agentId !== null && !known.has(p.agentId) ? { ...p, agentId: null, lock: null } : p));

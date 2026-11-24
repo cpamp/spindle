@@ -159,7 +159,7 @@ describe("a locked pane", () => {
   });
 
   it("locked to a workspace, takes that workspace's agents from the sidebar but not another pane", () => {
-    const placeOf = (id: string) => ({ agent: id, workspace: id.startsWith("w") ? "w1" : "w2", feature: null, project: "p" });
+    const placeOf = (id: string) => ({ agent: id, workspace: id.startsWith("w") ? "w1" : "w2", feature: null, repo: "r", project: "p" });
     const l = setLock(columns("a", "w-b"), 1, { scope: "workspace", id: "w1" });
     const middle = { kind: "center", paneId: paneOf(l, "w-b") } as const;
     expect(draw(applyDrop(l, fromSidebar("w-c"), middle, placeOf))).toBe("row(a, w-c)");

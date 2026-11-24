@@ -137,24 +137,37 @@ pub struct SessionInfo {
     pub started_at_ms: u64,
 }
 
-/// A root folder plus everything organized under it. Non-Git folders are allowed.
+/// A named group of repos, which features can span.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
     pub id: String,
+    pub name: String,
+}
+
+/// A root folder plus everything organized under it. Non-Git folders are allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repo {
+    pub id: String,
+    /// `None` shows the repo at the top level, outside any project.
+    pub project_id: Option<String>,
     pub name: String,
     pub root_path: String,
     /// Preselected as the base of new worktrees; `None` means whichever branch is checked out.
     pub default_branch: Option<String>,
 }
 
-/// Optional named grouping of workspaces inside a project.
+/// One branch worked on across some of a project's repos: a worktree per repo, grouped in
+/// `folder`, where feature-level agents run (through the feature's `Feature` workspace).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Feature {
     pub id: String,
     pub project_id: String,
     pub name: String,
+    pub branch: String,
+    pub folder: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,6 +179,8 @@ pub enum WorkspaceKind {
     Worktree,
     /// Any other existing directory.
     Plain,
+    /// A feature's folder; it belongs to no repo.
+    Feature,
 }
 
 impl WorkspaceKind {
@@ -174,11 +189,12 @@ impl WorkspaceKind {
             Self::Main => "main",
             Self::Worktree => "worktree",
             Self::Plain => "plain",
+            Self::Feature => "feature",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        [Self::Main, Self::Worktree, Self::Plain]
+        [Self::Main, Self::Worktree, Self::Plain, Self::Feature]
             .into_iter()
             .find(|k| k.as_str() == value)
     }
@@ -189,8 +205,10 @@ impl WorkspaceKind {
 #[serde(rename_all = "camelCase")]
 pub struct Workspace {
     pub id: String,
-    pub project_id: String,
-    /// `None` places the workspace directly under its project.
+    /// `None` only for a feature's folder.
+    pub repo_id: Option<String>,
+    /// `None` places the workspace directly under its repo. A repo's workspace can only be in a
+    /// feature of the repo's project.
     pub feature_id: Option<String>,
     pub name: String,
     pub path: String,
@@ -222,6 +240,7 @@ pub struct Agent {
 #[serde(rename_all = "camelCase")]
 pub struct Tree {
     pub projects: Vec<Project>,
+    pub repos: Vec<Repo>,
     pub features: Vec<Feature>,
     pub workspaces: Vec<Workspace>,
     pub agents: Vec<Agent>,
@@ -303,6 +322,8 @@ impl NotificationSettings {
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
     pub worktree_location: Option<String>,
+    /// Where new feature folders go; `None` is a `features` folder in the home directory.
+    pub feature_location: Option<String>,
     pub provider_paths: ProviderSettings,
     pub terminal: TerminalSettings,
     pub notifications: NotificationSettings,

@@ -65,7 +65,7 @@
       const created = await createAgent({ ...common, provider, workspaceId });
       await treeStore.refresh();
       // A new agent is started and shown right away; `start` reports its own failures.
-      if (workspace) ui.reveal([workspace.projectId, workspace.featureId, workspace.id]);
+      if (workspace) ui.reveal(treeStore.pathTo(workspace));
       if (workspace && !workspace.missing) void start(created.id, "new");
       else ui.select(created.id);
       return;
