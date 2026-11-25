@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 600 600">
+  <title>Spindle</title>
+  <defs>
+    <linearGradient id="upper" gradientUnits="userSpaceOnUse" x1="123" y1="205" x2="451" y2="111">
+      <stop stop-color="#e5c2fa"/>
+      <stop offset=".45" stop-color="#c27afa"/>
+      <stop offset="1" stop-color="#8026ee"/>
+    </linearGradient>
+    <linearGradient id="back" gradientUnits="userSpaceOnUse" x1="194" y1="229" x2="464" y2="332">
+      <stop stop-color="#22166a"/>
+      <stop offset=".52" stop-color="#5140f1"/>
+      <stop offset="1" stop-color="#9aafff"/>
+    </linearGradient>
+    <linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="192" y1="368" x2="255" y2="238">
+      <stop stop-color="#9669fd"/>
+      <stop offset=".42" stop-color="#6245e8"/>
+      <stop offset="1" stop-color="#1833ad"/>
+    </linearGradient>
+    <linearGradient id="lower" gradientUnits="userSpaceOnUse" x1="134" y1="493" x2="477" y2="369">
+      <stop stop-color="#128af8"/>
+      <stop offset=".43" stop-color="#33cef8"/>
+      <stop offset="1" stop-color="#99abff"/>
+    </linearGradient>
+    <linearGradient id="edge">
+      <stop stop-color="#f4e2ff"/>
+      <stop offset=".65" stop-color="#dcc1ff" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#c492ff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- The two returning strands sit behind the broad upper and lower faces. -->
+  <path fill="url(#back)" d="M174 233 C180 245 195 255 220 264 L409 326 Q449 339 452 354
+    L451 367 L478 367 L478 315 C478 291 457 275 426 263 L275 214 Z"/>
+  <path fill="url(#fold)" d="M124 280 L147 253 Q151 269 184 281 L373 344
+    Q409 356 416 370 L327 396 L171 345 C136 334 122 317 124 289 Z"/>
+  <path fill="url(#upper)" d="M124 295 L124 234 C124 203 148 180 178 168
+    L447 76 Q457 71 457 82 L457 126 C457 148 442 164 420 171 L183 247
+    C151 258 123 278 129 310 Q124 304 124 295 Z"/>
+  <path fill="url(#edge)" d="M124 294 L124 234 C124 203 148 180 178 168 L447 76
+    L181 170 C149 182 127 205 126 235 Z"/>
+  <path fill="url(#lower)" d="M478 315 L478 389 C478 414 460 435 432 444
+    L196 510 Q169 518 143 532 Q133 537 133 525 L133 484 C133 455 151 439 181 429
+    L422 363 C453 355 478 340 478 315 Z"/>
+  <path fill="#c4d5ff" opacity=".72" d="M478 315 C478 340 453 355 422 363 L181 429
+    C151 439 133 455 133 484 C135 458 152 442 182 432 L423 366 C455 358 478 341 478 315 Z"/>
+</svg>
