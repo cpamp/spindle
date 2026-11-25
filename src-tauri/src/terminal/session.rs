@@ -140,7 +140,22 @@ type FrameBatch = Vec<(u64, Arc<dyn OutputSink>, Vec<Vec<u8>>)>;
 
 impl TerminalSession {
     pub fn spawn(spec: SpawnSpec, on_exit: ExitCallback) -> Result<Self, PtyError> {
-        let launch = exe::launch_command(&spec.program, &spec.args, &exe::comspec())?;
+        // The child's PATH, which may differ from ours, finds `node` for npm shims.
+        let path = spec
+            .env
+            .iter()
+            .rev()
+            .find(|(key, _)| {
+                if cfg!(windows) {
+                    key.eq_ignore_ascii_case("PATH")
+                } else {
+                    key == "PATH"
+                }
+            })
+            .map(|(_, value)| std::ffi::OsString::from(value))
+            .or_else(|| std::env::var_os("PATH"));
+        let launch =
+            exe::launch_command(&spec.program, &spec.args, &exe::comspec(), path.as_deref())?;
         console::ensure_children_receive_ctrl_c();
         let open_err = |e| PtyError::Open(describe(e));
 

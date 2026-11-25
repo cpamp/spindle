@@ -253,23 +253,52 @@ impl Env {
     }
 
     /// What a provider hook reports when the agent finishes a turn.
-    fn turn_complete(&self, session: SessionId) {
-        let event = HookEvent {
-            reason: Some(AttentionReason::TurnComplete),
-            message: None,
-            provider_session_id: None,
-            session_start: false,
-            turn_started: false,
-            usage: None,
-        };
-        ipc::send(
+    fn turn_complete(&self, session: SessionId, text: Option<&str>) {
+        send_hook(
             &self.manager.attention_endpoint().unwrap(),
-            &hook::message(session, ProviderId::ClaudeCode, event),
-        )
-        .unwrap();
+            session,
+            AttentionReason::TurnComplete,
+            None,
+            text,
+        );
         // Hook messages are handled asynchronously.
         std::thread::sleep(Duration::from_millis(300));
     }
+
+    fn permission_prompt(&self, session: SessionId, what: &str) {
+        send_hook(
+            &self.manager.attention_endpoint().unwrap(),
+            session,
+            AttentionReason::Permission,
+            Some(what),
+            None,
+        );
+        std::thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn send_hook(
+    endpoint: &str,
+    session: SessionId,
+    reason: AttentionReason,
+    message: Option<&str>,
+    last_message: Option<&str>,
+) {
+    let event = HookEvent {
+        reason: Some(reason),
+        message: message.map(String::from),
+        provider_session_id: None,
+        session_start: false,
+        turn_started: false,
+        usage: None,
+        last_message: last_message.map(String::from),
+        at_prompt: false,
+    };
+    ipc::send(
+        endpoint,
+        &hook::message(session, ProviderId::ClaudeCode, event),
+    )
+    .unwrap();
 }
 
 impl Drop for Env {
@@ -461,8 +490,18 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
     );
     let cursor = output["cursor"].as_u64().unwrap();
     let status = env.ok(&token, "get_agent_status", json!({ "agentId": worker_id }));
-    assert_eq!(status["status"]["state"], "running");
+    // A prompted launch is working until the CLI reports the turn finished.
+    assert_eq!(status["status"]["state"], "working");
+    assert_eq!(status["status"]["confirmed"], false);
     assert_eq!(status["startedByYou"], true);
+    let early = env.ok(
+        &token,
+        "wait_for_agent",
+        json!({ "agentId": worker_id, "timeoutMs": 200 }),
+    );
+    assert_eq!(early["reached"], false, "{early}");
+    assert_eq!(early["status"]["state"], "working");
+    assert!(early["waitedMs"].as_u64().unwrap() >= 200);
 
     // Follow-ups need a provider-confirmed idle prompt; nothing is queued.
     let busy = env.ok(
@@ -471,7 +510,49 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
         json!({ "agentId": worker_id, "text": "echo early" }),
     );
     assert_eq!(busy["result"], "busy", "{busy}");
-    env.turn_complete(worker_session.id);
+    assert!(busy["reason"].as_str().unwrap().contains("working"));
+
+    // A permission request is a wait, whoever is looking at the terminal.
+    env.manager.set_focus(true, Some(worker_id.clone()));
+    env.permission_prompt(worker_session.id, "Bash: rm -rf build");
+    let asking = env.ok(&token, "get_agent_status", json!({ "agentId": worker_id }));
+    assert_eq!(asking["status"]["state"], "waiting_permission", "{asking}");
+    assert_eq!(asking["status"]["message"], "Bash: rm -rf build");
+    let attention = env.ok(
+        &token,
+        "wait_for_agent",
+        json!({ "agentId": worker_id, "until": "attention", "timeoutMs": 5000 }),
+    );
+    assert_eq!(attention["reached"], true);
+    let refused = env.ok(
+        &token,
+        "send_prompt",
+        json!({ "agentId": worker_id, "text": "echo no" }),
+    );
+    assert!(
+        refused["reason"].as_str().unwrap().contains("permission"),
+        "{refused}"
+    );
+    env.manager.set_focus(true, None);
+
+    // The finished turn's final message comes from the CLI's own event, not the screen.
+    env.turn_complete(worker_session.id, Some("Found 3 bugs:\n1. a\n2. b\n3. c"));
+    let done = env.ok(&token, "wait_for_agent", json!({ "agentId": worker_id }));
+    assert_eq!(done["reached"], true);
+    assert_eq!(done["status"]["state"], "turn_complete");
+    assert_eq!(done["status"]["confirmed"], true);
+    assert_eq!(done["status"]["completedTurns"], 1);
+    assert_eq!(done["result"]["text"], "Found 3 bugs:\n1. a\n2. b\n3. c");
+    let result = env.ok(&token, "get_agent_result", json!({ "agentId": worker_id }));
+    assert_eq!(result["results"][0]["turn"], 1);
+    assert_eq!(result["results"][0]["truncated"], false);
+    let cut = env.ok(
+        &token,
+        "get_agent_result",
+        json!({ "agentId": worker_id, "maxBytes": 5 }),
+    );
+    assert_eq!(cut["results"][0]["text"], "Found");
+    assert_eq!(cut["results"][0]["truncated"], true);
     let sent = env.ok(
         &token,
         "send_prompt",
@@ -480,13 +561,70 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
         json!({ "agentId": worker_id, "text": "x; echo follow-up-$((40+2)) #\u{1b}[201~" }),
     );
     assert_eq!(sent["result"], "delivered", "{sent}");
+    assert_eq!(sent["status"]["state"], "working");
+    // Waiting now waits for this turn, not the one already finished; it wakes on the event.
+    let endpoint = env.manager.attention_endpoint().unwrap();
+    let session = worker_session.id;
+    let finisher = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(700));
+        send_hook(
+            &endpoint,
+            session,
+            AttentionReason::TurnComplete,
+            None,
+            Some("second result"),
+        );
+    });
     let again = env.ok(
         &token,
         "send_prompt",
         json!({ "agentId": worker_id, "text": "echo twice" }),
     );
     assert_eq!(again["result"], "busy", "{again}");
+    let second = env.ok(
+        &token,
+        "wait_for_agent",
+        json!({ "agentId": worker_id, "timeoutMs": 20000 }),
+    );
+    finisher.join().unwrap();
+    assert_eq!(second["reached"], true, "{second}");
+    assert_eq!(second["result"]["text"], "second result");
+    assert_eq!(second["result"]["turn"], 2);
+    let waited = second["waitedMs"].as_u64().unwrap();
+    assert!((400..15_000).contains(&waited), "{waited}");
+    let both = env.ok(
+        &token,
+        "get_agent_result",
+        json!({ "agentId": worker_id, "turns": 5 }),
+    );
+    assert_eq!(both["results"].as_array().unwrap().len(), 2);
     env.wait_text(worker_session.id, "follow-up-42");
+
+    // Handoff: another agent's latest result goes in front of a new agent's prompt.
+    let reviewer = env.ok(
+        &token,
+        "start_agent",
+        json!({ "workspaceId": folder, "prompt": "Review this.", "contextFromAgentId": worker_id, "name": "Reviewer" }),
+    );
+    let reviewer_session = env.session(reviewer["agentId"].as_str().unwrap()).id;
+    let shown = env.wait_text(reviewer_session, "Review this.");
+    assert!(
+        shown.contains("Context: the final message of agent \"Lead worker 1\" (turn 2)"),
+        "{shown}"
+    );
+    assert!(shown.contains("second result"), "{shown}");
+    let no_result = env.err(
+        &token,
+        "start_agent",
+        json!({ "workspaceId": folder, "prompt": "x", "contextFromAgentId": neighbour.id }),
+    );
+    assert!(no_result.contains("no reported result"), "{no_result}");
+    let huge = env.err(
+        &token,
+        "send_prompt",
+        json!({ "agentId": worker_id, "text": "x".repeat(32 * 1024 - 10), "contextFromAgentId": worker_id }),
+    );
+    assert!(huge.contains("too long"), "{huge}");
     let after = env.ok(
         &token,
         "read_agent_output",
@@ -496,7 +634,7 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
     assert!(!after["text"].as_str().unwrap().contains("started prompt="));
 
     // The user typing into the terminal holds organizer prompts back.
-    env.turn_complete(worker_session.id);
+    env.turn_complete(worker_session.id, None);
     env.manager
         .write(worker_session.id, b"# typing".to_vec())
         .unwrap();
@@ -522,7 +660,7 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
     }
 
     // Limits: running agents this agent started, and workspaces per session.
-    for _ in 1..6 {
+    for _ in 2..6 {
         env.ok(
             &token,
             "start_agent",
@@ -549,9 +687,22 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
     );
     assert!(limited.contains("Limit reached"), "{limited}");
 
-    let stopping = env.ok(&token, "stop_agent", json!({ "agentId": worker_id }));
-    assert_eq!(stopping["result"], "stopping");
-    env.stop(worker_session.id);
+    let stopped = env.ok(&token, "stop_agent", json!({ "agentId": worker_id }));
+    assert_eq!(stopped["result"], "stopped", "{stopped}");
+    assert_eq!(stopped["status"]["state"], "exited");
+    assert_eq!(stopped["status"]["stoppedByRequest"], true);
+    assert_eq!(stopped["status"]["crashed"], false);
+    assert_eq!(stopped["status"]["completedTurns"], 3);
+    let exited = env.ok(
+        &token,
+        "wait_for_agent",
+        json!({ "agentId": worker_id, "timeoutMs": 10000 }),
+    );
+    assert_eq!(
+        exited["reached"], false,
+        "an exited agent can't become idle"
+    );
+    assert!(exited["waitedMs"].as_u64().unwrap() < 5000);
     let stopped = env.ok(&token, "stop_agent", json!({ "agentId": worker_id }));
     assert_eq!(stopped["result"], "not_running");
 
@@ -592,7 +743,7 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
     );
     assert_eq!(
         responses[1]["result"]["tools"].as_array().unwrap().len(),
-        10
+        12
     );
     assert_eq!(responses[2]["result"]["isError"], false, "{}", responses[2]);
     let context: Value = serde_json::from_str(

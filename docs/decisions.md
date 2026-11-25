@@ -1125,6 +1125,56 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
 - **Known limits (unverified against live CLIs):** an end-to-end call from real Claude Code and
   Codex sessions, and the Windows transport, have not been run yet (`docs/testing.md`). An agent
   started without a prompt can't take `send_prompt` until its CLI reports `SessionStart` (Claude
-  Code does at startup; Codex only with its trusted hook). On Windows, prompts reaching a `.cmd`
-  shim can't contain `"` or line breaks (D7). The text from `read_agent_output` is a best-effort
-  rendering of a full-screen TUI.
+  Code does at startup; Codex only with its trusted hook). The text from `read_agent_output` is a
+  best-effort rendering of a full-screen TUI; D70 adds clean results. (The `.cmd` prompt limit
+  noted here originally is fixed by D71.)
+
+### D70. Organizer turn state and results come from provider events, not the screen or the UI
+- **Decision:** Each agent session keeps a `TurnLog` (`notifications/turns.rs`, pure): a state
+  (`unknown`, `ready`, `working`, `turn_complete`, `waiting_permission`, `waiting_input`, `idle`),
+  whether a provider event set it (`confirmed`), the count of finished turns, and the final messages
+  of the last 10 turns. Provider events set it: Claude `SessionStart`/`UserPromptSubmit`/`Stop`/
+  `Notification` (permission, question, and the `idle_prompt` reminder as "at prompt"), Codex
+  `notify`. Output timing (D66) only moves it to `working` when output resumes and to `idle` when a
+  turn nobody reported finishing goes silent. A prompted launch and a delivered prompt start in
+  `working`, so a wait never returns the previous turn. It is independent of focus: the attention
+  badge (D37) stays a UI concept and is no longer what the organizer reports. Final messages are the
+  hooks' own `last_assistant_message` / `last-assistant-message` (capped at 256 KiB; the attention IPC
+  cap rises to 2 MiB to carry them), kept in memory only and never sent in `sessions-changed`
+  (`SessionInfo.turn` carries the state only).
+- **Tools:** one flat status everywhere (`state`, `confirmed`, `completedTurns`, `message`; for
+  `exited`: `exitCode`, `stoppedByRequest`, `crashed`), documented in the tool descriptions.
+  `get_agent_result` (final messages); `wait_for_agent(until: idle|attention|exited|any,
+  timeoutMs ≤ 300 s)` blocks on a change counter and condvar in `SessionManager::publish`, returns
+  early if the agent stops, and includes the result when the turn completed; `stop_agent` waits for
+  the exit (≤ 15 s) by default; `start_agent` and `send_prompt` take `contextFromAgentId` (that
+  agent's latest result quoted before the prompt; total ≤ 32 KiB). `send_prompt` accepts only
+  `ready`/`turn_complete` (permission and question waits now block it even while the agent is
+  focused, which the attention badge didn't). Codex gets `tool_timeout_sec=330` for its organizer
+  server; the RPC connection cap rises to 64 because waits hold connections.
+- **Alternatives:** Parse transcript files (`transcript_path` from hooks; richer, but the hook
+  channel is unauthenticated, so the app would read paths any local process can name); scrape the
+  screen better (can't recover collapsed TUI sections); keep attention as the state (focus-dependent).
+- **Known limits:** Codex reports neither permission requests nor questions (D21: its `hooks` need
+  trust), so a Codex agent waiting on approval reads `working`, then `idle`. Cursor has no hooks:
+  states are inferred and there are no results. Errors inside a turn appear as `turn_complete` with
+  the error as the final message; crashes as `exited` with `crashed`. Results last as long as the
+  session (a restarted agent starts a new log).
+
+### D71. Initial prompts with any characters, on every OS
+- **Decision:** When cmd.exe can't carry an argument to a batch file (`"`, line breaks; D7),
+  `exe::launch_command` reads the file as an npm `cmd-shim` and runs its target directly: the last
+  line forwarding `%*`, after the last unquoted `&`, with only `%dp0%`/`%~dp0` (the shim's folder)
+  and `%_prog%`/`node` (`node.exe` beside the shim, else `node` on the child's PATH) expanded. Every
+  named script must exist; any other variable or operator means "not a shim". Ordinary arguments
+  still go through cmd.exe as before. If the file isn't such a shim, `start_agent_with` saves the
+  prompt to `<data>/organizer/prompts/<id>.md` (cleared at app start) and passes a one-line prompt
+  pointing to it.
+- **Alternatives:** Always bypass shims (changes every manual launch); type the prompt after launch
+  (Codex reports no ready signal); always use a prompt file (the agent sees an indirection for every
+  task).
+- **Tested:** unit tests with npm's shim text (JS and native targets, node on PATH, non-shims
+  refused); `tests/organizer_prompts.rs` starts the real Claude Code, Codex (through a `.cmd` shim)
+  and Cursor providers via `start_agent` with a multi-line prompt containing `" % ^ & | < > ! ; ' $
+  \` and a leading `-`, and checks each CLI got it byte for byte after `--`. The cmd.exe side and the
+  prompt-file fallback need a Windows run.

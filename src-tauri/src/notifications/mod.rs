@@ -8,6 +8,7 @@ pub mod events;
 pub mod hook;
 pub mod status_line;
 pub mod toast;
+pub mod turns;
 
 pub use attention::{Attention, Raised, Tracker};
 pub use events::{AttentionReason, HookMessage, Strength};

@@ -10,7 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Larger messages are dropped.
-pub const MAX_MESSAGE: usize = 64 * 1024;
+/// Hook messages can carry an agent's final message (up to 256 KiB, JSON-escaped).
+pub const MAX_MESSAGE: usize = 2 * 1024 * 1024;
 /// How long a client keeps retrying a busy or not-yet-created endpoint.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 

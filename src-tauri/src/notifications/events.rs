@@ -30,6 +30,32 @@ pub struct HookEvent {
     /// Context and plan usage from Claude Code's status line.
     #[serde(default)]
     pub usage: Option<Usage>,
+    /// The agent's final message of a finished turn (Claude `Stop`, Codex `notify`), capped at
+    /// `LAST_MESSAGE_MAX` bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_message: Option<String>,
+    /// The CLI says it is idle at its prompt (Claude `idle_prompt`), not asking a question.
+    #[serde(default)]
+    pub at_prompt: bool,
+}
+
+/// Longer final messages are cut (at a character boundary) and marked.
+pub const LAST_MESSAGE_MAX: usize = 256 * 1024;
+pub const TRUNCATED_MARK: &str = "\n[… truncated by Agent Organizer]";
+
+fn last_message(value: Option<&str>) -> Option<String> {
+    let text = value?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    if text.len() <= LAST_MESSAGE_MAX {
+        return Some(text.into());
+    }
+    let mut end = LAST_MESSAGE_MAX;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some(format!("{}{TRUNCATED_MARK}", &text[..end]))
 }
 
 fn conversation_id(value: Option<&str>) -> Option<String> {
@@ -57,6 +83,8 @@ pub fn parse_session_start(input: &[u8]) -> Option<HookEvent> {
         session_start: true,
         turn_started: false,
         usage: None,
+        last_message: None,
+        at_prompt: false,
     })
 }
 
@@ -76,6 +104,8 @@ pub fn parse_claude(input: &[u8]) -> Option<HookEvent> {
                 session_start: false,
                 turn_started: true,
                 usage: None,
+                last_message: None,
+                at_prompt: false,
             });
         }
         _ => {}
@@ -103,6 +133,10 @@ pub fn parse_claude(input: &[u8]) -> Option<HookEvent> {
         session_start: false,
         turn_started: false,
         usage: None,
+        last_message: (reason == AttentionReason::TurnComplete)
+            .then(|| last_message(field("last_assistant_message")))
+            .flatten(),
+        at_prompt: field("notification_type") == Some("idle_prompt"),
     })
 }
 
@@ -150,6 +184,8 @@ pub fn parse_claude_status(input: &[u8]) -> Option<HookEvent> {
             five_hour_percent: number(limits, &["five_hour", "used_percentage"]),
             seven_day_percent: number(limits, &["seven_day", "used_percentage"]),
         }),
+        last_message: None,
+        at_prompt: false,
     })
 }
 
@@ -166,6 +202,12 @@ pub fn parse_codex(arg: &str) -> Option<HookEvent> {
             session_start: false,
             turn_started: false,
             usage: None,
+            last_message: last_message(
+                value
+                    .get("last-assistant-message")
+                    .and_then(serde_json::Value::as_str),
+            ),
+            at_prompt: false,
         }),
         _ => None,
     }
@@ -210,7 +252,8 @@ mod tests {
     }
 
     #[test]
-    fn claude_stop_is_turn_completion_without_the_assistant_text() {
+    fn claude_stop_is_turn_completion_with_the_final_message() {
+        // The final message is the organizer's turn result (D70); it is never a notification.
         assert_eq!(
             parse_claude(CLAUDE_STOP.as_bytes()),
             Some(HookEvent {
@@ -220,6 +263,8 @@ mod tests {
                 session_start: false,
                 turn_started: false,
                 usage: None,
+                last_message: Some("ok".into()),
+                at_prompt: false,
             })
         );
     }
@@ -235,6 +280,8 @@ mod tests {
                 session_start: false,
                 turn_started: false,
                 usage: None,
+                last_message: None,
+                at_prompt: false,
             })
         );
     }
@@ -276,6 +323,8 @@ mod tests {
                 session_start: false,
                 turn_started: true,
                 usage: None,
+                last_message: None,
+                at_prompt: false,
             })
         );
     }
@@ -318,6 +367,8 @@ mod tests {
                 session_start: false,
                 turn_started: false,
                 usage: None,
+                last_message: Some("ok".into()),
+                at_prompt: false,
             })
         );
         assert_eq!(parse_codex(r#"{"type":"approval-requested"}"#), None);
@@ -382,12 +433,14 @@ mod tests {
                 session_start: false,
                 turn_started: false,
                 usage: None,
+                last_message: None,
+                at_prompt: false,
             },
         };
         let json = serde_json::to_string(&message).unwrap();
         assert_eq!(
             json,
-            r#"{"session":42,"provider":"claude_code","reason":"permission","message":"m","provider_session_id":null,"session_start":false,"turn_started":false,"usage":null}"#
+            r#"{"session":42,"provider":"claude_code","reason":"permission","message":"m","provider_session_id":null,"session_start":false,"turn_started":false,"usage":null,"at_prompt":false}"#
         );
         assert_eq!(serde_json::from_str::<HookMessage>(&json).unwrap(), message);
     }
@@ -442,6 +495,40 @@ mod tests {
                 context_size: Some(1000000),
                 ..Usage::default()
             }
+        );
+    }
+
+    #[test]
+    fn finished_turns_carry_the_final_message() {
+        let stop = parse_claude(CLAUDE_STOP.as_bytes()).unwrap();
+        assert_eq!(stop.last_message.as_deref(), Some("ok"));
+        let codex = parse_codex(CODEX_TURN).unwrap();
+        assert_eq!(codex.last_message.as_deref(), Some("ok"));
+        let long = "é".repeat(LAST_MESSAGE_MAX);
+        let input = serde_json::json!({"type":"agent-turn-complete","last-assistant-message":long})
+            .to_string();
+        let cut = parse_codex(&input).unwrap().last_message.unwrap();
+        assert!(cut.ends_with(TRUNCATED_MARK));
+        assert!(cut.len() <= LAST_MESSAGE_MAX + TRUNCATED_MARK.len());
+        let blank = serde_json::json!({"type":"agent-turn-complete","last-assistant-message":"  "})
+            .to_string();
+        assert_eq!(parse_codex(&blank).unwrap().last_message, None);
+        // Only the idle reminder means "at the prompt"; questions don't.
+        assert!(
+            parse_claude(&claude_notification("idle_prompt", "Claude is waiting"))
+                .unwrap()
+                .at_prompt
+        );
+        assert!(
+            !parse_claude(&claude_notification("elicitation_dialog", "Pick one"))
+                .unwrap()
+                .at_prompt
+        );
+        assert_eq!(
+            parse_claude(&claude_notification("permission_prompt", "Bash"))
+                .unwrap()
+                .last_message,
+            None
         );
     }
 }

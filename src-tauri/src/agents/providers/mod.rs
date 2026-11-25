@@ -565,6 +565,8 @@ mod cli_tests {
                 format!("mcp_servers.{SERVER_NAME}.args=['organizer-mcp']"),
                 "-c".into(),
                 format!("mcp_servers.{SERVER_NAME}.env_vars=['{ENDPOINT_VAR}','{TOKEN_VAR}']"),
+                "-c".into(),
+                format!("mcp_servers.{SERVER_NAME}.tool_timeout_sec=330"),
             ]
         );
         assert!(codex.args.iter().all(|a| !a.contains('"')));

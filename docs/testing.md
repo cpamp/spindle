@@ -709,3 +709,15 @@ Use a throwaway `AGENT_ORGANIZER_DATA_DIR`, a project with two Git repos, and re
 5. `send_prompt` while the target is at a permission prompt → `busy`.
 6. Windows: run `cargo test` (rpc, protocol) natively; repeat 1–2 with `claude.cmd`/`codex.cmd`
    shims and with native executables.
+
+### Follow-up: results, waiting, Windows prompts (D70, D71) — 2026-11-24
+- Unit: `TurnLog` transitions, hook final messages and the idle reminder, npm shim parsing.
+- `tests/organizer.rs` now also covers: prompted launch `working`; `wait_for_agent` timing out,
+  reaching `attention` for a permission request while the target is focused, and waking on a later
+  turn-complete event with its result; `get_agent_result` (count, `maxBytes`); `send_prompt` busy on
+  permission; `contextFromAgentId` handoff and the size limit; `stop_agent` waiting until `exited`.
+- `tests/organizer_prompts.rs` (Unix): real providers, multi-line special-character prompt, Codex
+  through a `.cmd` shim.
+- Manual (Windows, not yet run): repeat the original P0 with `C:\nvm4w\nodejs\codex.cmd` and a
+  multi-line prompt; a non-npm `.cmd` wrapper to exercise the prompt file; Claude Code permission
+  prompt → `waiting_permission`; Codex long turn → `wait_for_agent` beyond 60 s.

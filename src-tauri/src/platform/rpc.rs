@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Connections served at once; more are closed immediately.
-pub const MAX_CONNECTIONS: usize = 16;
+/// Connections served at once; more are closed immediately. Organizer waits hold one each.
+pub const MAX_CONNECTIONS: usize = 64;
 /// How long a client keeps retrying a busy or not-yet-created endpoint.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 

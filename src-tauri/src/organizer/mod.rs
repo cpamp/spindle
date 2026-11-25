@@ -53,6 +53,11 @@ pub mod limits {
     pub const WORKSPACES_PER_SESSION: u32 = 8;
     pub const PROMPT_BYTES: usize = 32 * 1024;
     pub const OUTPUT_BYTES: usize = 64 * 1024;
+    /// `wait_for_agent`: default and longest wait. Codex is given a matching MCP tool timeout.
+    pub const WAIT_DEFAULT_MS: u64 = 60_000;
+    pub const WAIT_MAX_MS: u64 = 300_000;
+    /// `stop_agent` waits at most this long for the exit (stop escalation takes about 3 s).
+    pub const STOP_WAIT_MS: u64 = 15_000;
     /// `send_prompt` waits this long after the user last typed into the target's terminal.
     pub const USER_INPUT_QUIET: std::time::Duration = std::time::Duration::from_secs(5);
 }

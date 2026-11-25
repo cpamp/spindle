@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,12 +12,13 @@ use super::providers::{
     HookCommand, LaunchRequest, OrganizerLaunch, ProviderError, ProviderRegistry,
 };
 use crate::domain::{
-    Activity, AttentionReason, OrganizerState, ProviderId, ProviderInfo, SessionId, SessionInfo,
+    AttentionReason, OrganizerState, ProviderId, ProviderInfo, SessionId, SessionInfo,
     SessionStatus, Usage,
 };
 use crate::notifications::activity::ActivityTracker;
 use crate::notifications::bell::BellDetector;
 use crate::notifications::hook::{ENDPOINT_VAR, SESSION_VAR};
+use crate::notifications::turns::{TurnLog, TurnResult, TurnState};
 use crate::notifications::{HookMessage, Notification, Raised, Tracker};
 use crate::organizer::{self, Registry};
 use crate::platform::{ipc, rpc};
@@ -33,6 +34,8 @@ const CLOSE_GRACE: Duration = Duration::from_millis(2500);
 const KILL_GRACE: Duration = Duration::from_secs(5);
 /// How often quiet-after-activity and working/idle are checked.
 const ATTENTION_TICK: Duration = Duration::from_secs(1);
+/// Under the organizer's config folder.
+const PROMPT_DIR: &str = "prompts";
 
 pub trait SessionEvents: Send + Sync {
     fn sessions_changed(&self, sessions: Vec<SessionInfo>);
@@ -109,6 +112,8 @@ pub enum Delivery {
     Delivered,
     NotRunning,
     NeedsPermission,
+    /// It asked the user a question mid-turn.
+    AskingUser,
     UserTyping,
     Working,
     /// No provider event has confirmed it is at its prompt since it started or last got a prompt.
@@ -168,6 +173,9 @@ pub(super) struct Inner {
     /// it spawns. Added to with `sessions` locked, so none can slip in after they're taken.
     starting: Mutex<HashMap<SessionId, Vec<EarlySignal>>>,
     publish_lock: Mutex<()>,
+    /// Counts publications, so waiters (`wait_for`) wake on any session change.
+    generation: Mutex<u64>,
+    changed: Condvar,
     next_id: AtomicU64,
     pub(super) providers: ProviderRegistry,
     pub(super) events: Box<dyn SessionEvents>,
@@ -190,6 +198,8 @@ pub(super) struct Entry {
     activity: Arc<Mutex<ActivityTracker>>,
     /// From Claude Code's status line; replaced wholesale by each report.
     usage: Mutex<Option<Usage>>,
+    /// Turn state and final messages, for the organizer (D70). Not focus-dependent.
+    turns: Mutex<TurnLog>,
     /// Organizer MCP for this launch, if the agent had it enabled.
     pub(super) organizer: Mutex<Option<OrganizerState>>,
     /// When the user last typed into the terminal (not organizer prompts).
@@ -207,6 +217,8 @@ impl SessionManager {
             sessions: Mutex::new(BTreeMap::new()),
             starting: Mutex::new(HashMap::new()),
             publish_lock: Mutex::new(()),
+            generation: Mutex::new(0),
+            changed: Condvar::new(),
             next_id: AtomicU64::new(1),
             providers,
             events,
@@ -257,6 +269,8 @@ impl SessionManager {
     /// their next launch on; `program` is the app binary (the bridge), `config_dir` holds provider
     /// MCP configuration files (no secrets).
     pub fn enable_organizer(&self, program: PathBuf, config_dir: PathBuf) -> std::io::Result<()> {
+        // Prompt files from earlier runs (D71) were read long ago.
+        let _ = std::fs::remove_dir_all(config_dir.join(PROMPT_DIR));
         let registry = Arc::new(Registry::default());
         let weak = self.downgrade();
         let served = registry.clone();
@@ -278,6 +292,14 @@ impl SessionManager {
                 },
             })
             .map_err(|_| std::io::Error::other("Organizer MCP is already enabled"))
+    }
+
+    /// Where prompts too awkward for a command line are saved for the CLI to read.
+    pub(super) fn prompt_dir(&self) -> PathBuf {
+        match self.inner.organizer.get() {
+            Some(organizer) => organizer.launch.config_dir.join(PROMPT_DIR),
+            None => std::env::temp_dir().join("agent-organizer-prompts"),
+        }
     }
 
     /// Where the organizer bridge connects, once enabled.
@@ -366,6 +388,11 @@ impl SessionManager {
         organizer: bool,
     ) -> Result<SessionInfo, SessionError> {
         let cwd = resolve_cwd(&request.launch.cwd)?;
+        let prompted = request
+            .launch
+            .initial_prompt
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
         let launch = LaunchRequest {
             cwd: cwd.clone(),
             ..request.launch
@@ -489,6 +516,7 @@ impl SessionManager {
             attention: None,
             activity: None,
             usage: None,
+            turn: None,
             organizer: organizer_state,
             started_at_ms: now_ms(),
         };
@@ -501,6 +529,7 @@ impl SessionManager {
             attention,
             activity,
             usage: Mutex::new(None),
+            turns: Mutex::new(TurnLog::new(prompted, now_ms())),
             organizer: Mutex::new(organizer_state),
             last_user_input: Mutex::new(None),
             term,
@@ -592,30 +621,67 @@ impl SessionManager {
         if *lock(&entry.status) != SessionStatus::Running {
             return Ok(Delivery::NotRunning);
         }
-        if lock(&entry.attention)
-            .current()
-            .is_some_and(|a| a.reason == AttentionReason::Permission)
-        {
-            return Ok(Delivery::NeedsPermission);
-        }
         let now = Instant::now();
         if lock(&entry.last_user_input)
             .is_some_and(|t| now.saturating_duration_since(t) < organizer::limits::USER_INPUT_QUIET)
         {
             return Ok(Delivery::UserTyping);
         }
-        // Held from the check to the write, so two deliveries can't both pass.
-        let mut activity = lock(&entry.activity);
-        if activity.current() == Some(Activity::Working) {
-            return Ok(Delivery::Working);
+        {
+            // Held from the check to the write, so two deliveries can't both pass.
+            let mut turns = lock(&entry.turns);
+            match turns.state() {
+                TurnState::WaitingPermission => return Ok(Delivery::NeedsPermission),
+                TurnState::WaitingInput => return Ok(Delivery::AskingUser),
+                TurnState::Working => return Ok(Delivery::Working),
+                _ if !turns.ready_for_prompt() => return Ok(Delivery::NotReady),
+                _ => {}
+            }
+            lock(&entry.activity).input(now);
+            turns.prompt_sent(now_ms());
+            entry.term.write(organizer::text::paste_and_submit(prompt));
         }
-        if !activity.ready_for_prompt() {
-            return Ok(Delivery::NotReady);
-        }
-        activity.input(now);
-        activity.prompt_sent();
-        entry.term.write(organizer::text::paste_and_submit(prompt));
+        self.inner.publish();
         Ok(Delivery::Delivered)
+    }
+
+    /// The newest `count` final messages of the session's finished turns, oldest first.
+    pub fn turn_results(
+        &self,
+        id: SessionId,
+        count: usize,
+    ) -> Result<Vec<TurnResult>, SessionError> {
+        Ok(lock(&self.get(id)?.turns).results(count))
+    }
+
+    /// Blocks until `done` holds for the current sessions or `timeout` passes; returns the last
+    /// sessions it saw and whether `done` held. Wakes on every published change.
+    pub fn wait_for(
+        &self,
+        timeout: Duration,
+        done: impl Fn(&[SessionInfo]) -> bool,
+    ) -> (Vec<SessionInfo>, bool) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let generation = *lock(&self.inner.generation);
+            let sessions = self.list();
+            if done(&sessions) {
+                return (sessions, true);
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return (sessions, false);
+            }
+            let guard = lock(&self.inner.generation);
+            // Re-checked under the lock: a change between the snapshot and here isn't missed.
+            if *guard == generation {
+                let _ = self
+                    .inner
+                    .changed
+                    .wait_timeout(guard, left)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        }
     }
 
     /// Up to `max` bytes of the session's output history from `from`, or the newest `max` bytes.
@@ -738,6 +804,8 @@ impl Inner {
         // Snapshot and delivery must stay ordered across concurrent exits.
         let _publishing = lock(&self.publish_lock);
         self.events.sessions_changed(self.list());
+        *lock(&self.generation) += 1;
+        self.changed.notify_all();
     }
 
     fn is_focused(&self, agent: &str) -> bool {
@@ -841,11 +909,36 @@ impl Inner {
             }
             return;
         }
+        let turn_changed = {
+            let mut turns = lock(&entry.turns);
+            let now = now_ms();
+            let mut changed = false;
+            if hook.event.session_start {
+                changed |= turns.session_started(now);
+            }
+            if hook.event.turn_started {
+                changed |= turns.turn_started(now);
+            }
+            changed |= match hook.event.reason {
+                Some(AttentionReason::TurnComplete) => {
+                    turns.turn_finished(hook.event.last_message.clone(), now)
+                }
+                Some(AttentionReason::Permission) => {
+                    turns.waiting_permission(hook.event.message.clone(), now)
+                }
+                Some(AttentionReason::Input) if hook.event.at_prompt => turns.at_prompt(now),
+                Some(AttentionReason::Input) => {
+                    turns.waiting_input(hook.event.message.clone(), now)
+                }
+                _ => false,
+            };
+            changed
+        };
+        if turn_changed {
+            self.publish();
+        }
         let activity_changed = {
             let mut activity = lock(&entry.activity);
-            if hook.event.session_start {
-                activity.at_prompt();
-            }
             let started = hook.event.turn_started && activity.turn_started(Instant::now());
             let finished = hook.event.reason == Some(AttentionReason::TurnComplete)
                 && activity.turn_finished();
@@ -907,7 +1000,13 @@ impl Inner {
         let mut activity_changed = false;
         for entry in &entries {
             if entry.info.agent_id.is_some() && *lock(&entry.status) == SessionStatus::Running {
-                activity_changed |= lock(&entry.activity).tick(now);
+                let mut activity = lock(&entry.activity);
+                if activity.tick(now) {
+                    activity_changed = true;
+                    if let Some(current) = activity.current() {
+                        lock(&entry.turns).inferred(current, now_ms());
+                    }
+                }
             }
         }
         if activity_changed {
@@ -963,6 +1062,11 @@ impl Entry {
             organizer: (status == SessionStatus::Running)
                 .then(|| *lock(&self.organizer))
                 .flatten(),
+            turn: self
+                .info
+                .agent_id
+                .is_some()
+                .then(|| lock(&self.turns).summary()),
             ..self.info.clone()
         }
     }

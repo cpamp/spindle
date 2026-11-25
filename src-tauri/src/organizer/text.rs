@@ -96,6 +96,18 @@ fn tidy(text: &str) -> String {
     out
 }
 
+/// At most `max` bytes of `text`, cut at a character boundary; and whether it was cut.
+pub fn truncate(text: &str, max: usize) -> (&str, bool) {
+    if text.len() <= max {
+        return (text, false);
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], true)
+}
+
 /// Prompt text for a bracketed paste: line breaks normalized to `\n`, tabs kept, every other
 /// control character (including ESC, so the text can't end the paste early) removed.
 pub fn sanitize_prompt(text: &str) -> String {
@@ -145,6 +157,13 @@ mod tests {
         assert_eq!(strip_terminal(b"ok \xff\x1b[12"), "ok \u{fffd}");
         assert_eq!(strip_terminal(b"\x1b"), "");
         assert_eq!(strip_terminal("é\u{9b}31mx".as_bytes()), "éx");
+    }
+
+    #[test]
+    fn truncates_at_character_boundaries() {
+        assert_eq!(truncate("abc", 3), ("abc", false));
+        assert_eq!(truncate("abcd", 3), ("abc", true));
+        assert_eq!(truncate("aé", 2), ("a", true));
     }
 
     #[test]

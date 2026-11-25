@@ -11,7 +11,8 @@ use crate::domain::{
     Agent, AppSettings, NotificationSettings, ProviderId, ProviderSettings, SessionInfo,
     SessionStatus, TerminalSettings,
 };
-use crate::terminal::TermSize;
+use crate::platform::exe::ExeError;
+use crate::terminal::{PtyError, TermSize};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -137,6 +138,18 @@ impl SessionManager {
         Ok(agent)
     }
 
+    /// A prompt saved for a CLI to read, under the organizer's folder (cleared at app start).
+    fn write_prompt_file(&self, prompt: &str) -> Result<std::path::PathBuf, SessionError> {
+        let dir = self.prompt_dir();
+        let path = dir.join(format!("{}.md", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(&path, prompt))
+            .map_err(|e| {
+                SessionError::Configuration(format!("Couldn't save the prompt for the agent: {e}"))
+            })?;
+        Ok(path)
+    }
+
     fn check_organizer_support(&self, provider: ProviderId) -> Result<(), SessionError> {
         let provider = self.inner.providers.get(provider);
         if !provider.supports_organizer() {
@@ -250,26 +263,42 @@ impl SessionManager {
             ProviderId::Codex => paths.codex,
             ProviderId::Cursor => paths.cursor,
         };
-        let info = self.create_for_agent(
-            CreateSession {
-                provider: agent.provider,
-                title: Some(agent.name.clone()),
-                launch: LaunchRequest {
-                    executable,
-                    args: agent.extra_args.clone(),
-                    cwd: workspace.path.into(),
-                    env: agent.env_overrides.clone().into_iter().collect(),
-                    initial_prompt,
+        let launch = |initial_prompt: Option<String>| {
+            self.create_for_agent(
+                CreateSession {
+                    provider: agent.provider,
+                    title: Some(agent.name.clone()),
+                    launch: LaunchRequest {
+                        executable: executable.clone(),
+                        args: agent.extra_args.clone(),
+                        cwd: workspace.path.clone().into(),
+                        env: agent.env_overrides.clone().into_iter().collect(),
+                        initial_prompt,
+                    },
+                    size: TermSize {
+                        cols: 120,
+                        rows: 30,
+                    },
                 },
-                size: TermSize {
-                    cols: 120,
-                    rows: 30,
-                },
-            },
-            Some(id.into()),
-            resume,
-            agent.organizer_mcp_enabled,
-        )?;
+                Some(id.into()),
+                resume,
+                agent.organizer_mcp_enabled,
+            )
+        };
+        let info = match launch(initial_prompt.clone()) {
+            // A batch file that isn't an npm shim can't take this prompt as an argument (D71):
+            // hand it over in a file instead.
+            Err(SessionError::Pty(PtyError::Launch(ExeError::UnsafeBatchArgument { .. })))
+                if initial_prompt.is_some() =>
+            {
+                let file = self.write_prompt_file(initial_prompt.as_deref().unwrap_or_default())?;
+                launch(Some(format!(
+                    "Your task is in the file {}. Read it and follow it.",
+                    file.display()
+                )))?
+            }
+            other => other?,
+        };
         // The process is already running; a failed write only loses the ID for a later resume.
         if let Err(e) = store.set_agent_session_id(id, info.provider_session_id.as_deref()) {
             tracing::error!(agent = id, error = %e, "saving the provider session ID failed");

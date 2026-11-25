@@ -10,6 +10,9 @@ use std::path::PathBuf;
 
 pub struct Codex;
 
+/// Longer than the organizer's longest blocking call (`limits::WAIT_MAX_MS`).
+const TOOL_TIMEOUT_SEC: u64 = crate::organizer::limits::WAIT_MAX_MS / 1000 + 30;
+
 impl Codex {
     fn build(
         &self,
@@ -127,6 +130,9 @@ impl Provider for Codex {
                 format!("{key}.args=['{}']", bridge::SUBCOMMAND),
                 "-c".into(),
                 format!("{key}.env_vars=['{ENDPOINT_VAR}','{TOKEN_VAR}']"),
+                // wait_for_agent blocks for up to 300 s; Codex's default is 60 s.
+                "-c".into(),
+                format!("{key}.tool_timeout_sec={TOOL_TIMEOUT_SEC}"),
             ],
         })
     }

@@ -23,6 +23,7 @@ use crate::agents::{SessionError, SessionManager};
 use crate::domain::{
     Agent, Feature, ProviderId, Repo, SessionInfo, SessionStatus, Tree, Workspace,
 };
+use crate::notifications::turns::TurnState;
 
 /// Serializes `start_agent` calls, so concurrent ones can't both pass the running-agent limit.
 static STARTS: Mutex<()> = Mutex::new(());
@@ -71,6 +72,8 @@ fn run(manager: &SessionManager, caller: &Caller, call: &Call) -> ToolResult {
         tools::START_AGENT => context.start_agent(parse(arguments)?),
         tools::GET_AGENT_STATUS => context.get_agent_status(parse(arguments)?),
         tools::READ_AGENT_OUTPUT => context.read_agent_output(parse(arguments)?),
+        tools::GET_AGENT_RESULT => context.get_agent_result(parse(arguments)?),
+        tools::WAIT_FOR_AGENT => context.wait_for_agent(parse(arguments)?),
         tools::SEND_PROMPT => context.send_prompt(parse(arguments)?),
         tools::STOP_AGENT => context.stop_agent(parse(arguments)?),
         other => fail(format!("Unknown tool: {other}")),
@@ -290,25 +293,7 @@ impl<'a> Context<'a> {
     }
 
     fn status_json(&self, agent_id: &str) -> Value {
-        let Some(session) = self.session_of(agent_id) else {
-            return json!({ "state": "stopped" });
-        };
-        match session.status {
-            SessionStatus::Running => json!({
-                "state": "running",
-                "activity": session.activity,
-                "attention": session.attention.as_ref().map(|a| json!({
-                    "reason": a.reason,
-                    "message": a.message,
-                })),
-            }),
-            SessionStatus::Stopping => json!({ "state": "stopping" }),
-            SessionStatus::Exited { code, stopped } => json!({
-                "state": "exited",
-                "exitCode": code,
-                "stoppedByRequest": stopped,
-            }),
-        }
+        status_of(self.session_of(agent_id))
     }
 
     fn agent_json(&self, agent: &Agent) -> Value {
@@ -474,16 +459,9 @@ impl<'a> Context<'a> {
         if provider == ProviderId::Custom {
             return fail("Only claude_code, codex and cursor agents can be started.");
         }
-        let prompt = text::sanitize_prompt(&args.prompt);
-        if prompt.trim().is_empty() {
-            return fail("Give the new agent a prompt.");
-        }
-        if prompt.len() > limits::PROMPT_BYTES {
-            return fail(format!(
-                "The prompt is too long (at most {} KiB).",
-                limits::PROMPT_BYTES / 1024
-            ));
-        }
+        let prompt = text::sanitize_prompt(
+            &self.compose_prompt(&args.prompt, args.context_from_agent_id.as_deref())?,
+        );
         let _starting = STARTS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -543,8 +521,51 @@ impl<'a> Context<'a> {
             "name": agent.name,
             "provider": agent.provider,
             "workspaceId": agent.workspace_id,
-            "status": { "state": "running" },
+            "status": status_of(self.manager.list().iter()
+                .filter(|s| s.agent_id.as_deref() == Some(&*agent.id))
+                .max_by_key(|s| s.id)),
         }))
+    }
+
+    /// The prompt, with another agent's latest result in front if asked; within the size limit.
+    fn compose_prompt(
+        &self,
+        prompt: &str,
+        context_from: Option<&str>,
+    ) -> Result<String, ToolError> {
+        if prompt.trim().is_empty() {
+            return fail("The prompt is empty.");
+        }
+        let composed = match context_from {
+            None => prompt.to_string(),
+            Some(id) => {
+                let source = self.agent(id)?;
+                let latest = self
+                    .session_of(&source.id)
+                    .map(|s| self.manager.turn_results(s.id, 1))
+                    .transpose()?
+                    .and_then(|mut r| r.pop());
+                let Some(result) = latest else {
+                    return fail(format!(
+                        "'{}' has no reported result yet (see get_agent_result).",
+                        source.name
+                    ));
+                };
+                format!(
+                    "Context: the final message of agent \"{}\" (turn {}):\n\n<<<\n{}\n>>>\n\n{prompt}",
+                    source.name, result.turn, result.text
+                )
+            }
+        };
+        if composed.len() > limits::PROMPT_BYTES {
+            return fail(format!(
+                "The prompt is too long: {} bytes, at most {} ({} KiB), including any context from another agent.",
+                composed.len(),
+                limits::PROMPT_BYTES,
+                limits::PROMPT_BYTES / 1024
+            ));
+        }
+        Ok(composed)
     }
 
     fn get_agent_status(&self, args: AgentArgs) -> ToolResult {
@@ -580,29 +601,121 @@ impl<'a> Context<'a> {
         }))
     }
 
+    fn get_agent_result(&self, args: ResultArgs) -> ToolResult {
+        let agent = self.agent(&args.agent_id)?;
+        let Some(session) = self.session_of(&agent.id) else {
+            return fail(format!(
+                "'{}' has no results: it hasn't run since the app started.",
+                agent.name
+            ));
+        };
+        let count = args
+            .turns
+            .unwrap_or(1)
+            .clamp(1, crate::notifications::turns::RESULTS_KEPT);
+        let max = args
+            .max_bytes
+            .unwrap_or(limits::OUTPUT_BYTES)
+            .clamp(1, limits::OUTPUT_BYTES);
+        let results: Vec<Value> = self
+            .manager
+            .turn_results(session.id, count)?
+            .into_iter()
+            .map(|r| {
+                let (text, truncated) = text::truncate(&r.text, max);
+                json!({
+                    "turn": r.turn,
+                    "completedAtMs": r.completed_at_ms,
+                    "text": text,
+                    "truncated": truncated,
+                })
+            })
+            .collect();
+        let note = match (&results[..], agent.provider) {
+            ([], ProviderId::Cursor) => Some(
+                "Cursor doesn't report its final messages; use read_agent_output for its terminal text.",
+            ),
+            ([], _) => Some(
+                "No finished turn has reported a final message in this session yet (see status).",
+            ),
+            _ => None,
+        };
+        Ok(json!({
+            "agentId": agent.id,
+            "status": self.status_json(&agent.id),
+            "results": results,
+            "note": note,
+        }))
+    }
+
+    fn wait_for_agent(&self, args: WaitArgs) -> ToolResult {
+        let agent = self.agent(&args.agent_id)?;
+        let until = args.until.unwrap_or(Until::Idle);
+        let timeout = args
+            .timeout_ms
+            .unwrap_or(limits::WAIT_DEFAULT_MS)
+            .clamp(0, limits::WAIT_MAX_MS);
+        let started = std::time::Instant::now();
+        let id = agent.id.clone();
+        let latest = |sessions: &[SessionInfo]| {
+            sessions
+                .iter()
+                .filter(|s| s.agent_id.as_deref() == Some(&*id))
+                .max_by_key(|s| s.id)
+                .cloned()
+        };
+        let (sessions, _) = self.manager.wait_for(
+            std::time::Duration::from_millis(timeout),
+            // Also stops waiting once the agent can't get there: it stopped.
+            |sessions| {
+                let session = latest(sessions);
+                until.reached(session.as_ref()) || !is_live(session.as_ref())
+            },
+        );
+        let session = latest(&sessions);
+        let reached = until.reached(session.as_ref());
+        let mut reply = json!({
+            "agentId": agent.id,
+            "reached": reached,
+            "waitedMs": started.elapsed().as_millis() as u64,
+            "status": status_of(session.as_ref()),
+        });
+        // The finished turn's final message, when there is one.
+        if let Some(session) = &session
+            && let Some(turn) = &session.turn
+            && turn.state == TurnState::TurnComplete
+            && let Some(result) = self.manager.turn_results(session.id, 1)?.pop()
+            && result.turn == turn.completed_turns
+        {
+            let (text, truncated) = text::truncate(&result.text, limits::OUTPUT_BYTES);
+            reply["result"] = json!({ "turn": result.turn, "text": text, "truncated": truncated });
+        }
+        Ok(reply)
+    }
+
     fn send_prompt(&self, args: SendPromptArgs) -> ToolResult {
         let agent = self.my_agent(&args.agent_id)?;
-        if args.text.trim().is_empty() {
-            return fail("The prompt is empty.");
-        }
-        if args.text.len() > limits::PROMPT_BYTES {
-            return fail(format!(
-                "The prompt is too long (at most {} KiB).",
-                limits::PROMPT_BYTES / 1024
-            ));
-        }
+        let prompt = self.compose_prompt(&args.text, args.context_from_agent_id.as_deref())?;
         let delivery = match self.live_session_of(&agent.id) {
-            Some(session) => self.manager.deliver_prompt(session.id, &args.text)?,
+            Some(session) => self.manager.deliver_prompt(session.id, &prompt)?,
             None => Delivery::NotRunning,
         };
         let reason = match delivery {
-            Delivery::Delivered => return Ok(json!({ "result": "delivered" })),
+            Delivery::Delivered => {
+                return Ok(json!({
+                    "result": "delivered",
+                    "status": status_of(self.manager.list().iter()
+                        .filter(|s| s.agent_id.as_deref() == Some(&*agent.id))
+                        .max_by_key(|s| s.id)),
+                }));
+            }
             Delivery::NotRunning => "it isn't running",
             Delivery::NeedsPermission => "it is waiting for the user to answer a permission prompt",
+            Delivery::AskingUser => "it asked the user a question",
             Delivery::UserTyping => "the user typed into its terminal moments ago",
             Delivery::Working => "it is working on a turn",
             Delivery::NotReady => {
-                "its CLI hasn't reported being back at its prompt since it started or since its last prompt"
+                "its CLI hasn't reported being at its prompt (state unknown or idle)"
             }
         };
         Ok(json!({
@@ -612,14 +725,90 @@ impl<'a> Context<'a> {
         }))
     }
 
-    fn stop_agent(&self, args: AgentArgs) -> ToolResult {
+    fn stop_agent(&self, args: StopArgs) -> ToolResult {
         let agent = self.my_agent(&args.agent_id)?;
-        match self.live_session_of(&agent.id) {
-            Some(session) => {
-                self.manager.stop(session.id)?;
-                Ok(json!({ "result": "stopping" }))
-            }
-            None => Ok(json!({ "result": "not_running" })),
+        let Some(session) = self.live_session_of(&agent.id) else {
+            return Ok(json!({ "result": "not_running", "status": self.status_json(&agent.id) }));
+        };
+        let session = session.id;
+        self.manager.stop(session)?;
+        let timeout = if args.wait.unwrap_or(true) {
+            args.timeout_ms
+                .unwrap_or(limits::STOP_WAIT_MS)
+                .min(limits::STOP_WAIT_MS)
+        } else {
+            0
+        };
+        let (sessions, stopped) = self
+            .manager
+            .wait_for(std::time::Duration::from_millis(timeout), |sessions| {
+                !is_live(sessions.iter().find(|s| s.id == session))
+            });
+        Ok(json!({
+            "result": if stopped { "stopped" } else { "stopping" },
+            "status": status_of(sessions.iter().find(|s| s.id == session)),
+        }))
+    }
+}
+
+fn is_live(session: Option<&SessionInfo>) -> bool {
+    session.is_some_and(|s| !matches!(s.status, SessionStatus::Exited { .. }))
+}
+
+/// One flat status for every tool (the state machine is in `tools::STATES`).
+fn status_of(session: Option<&SessionInfo>) -> Value {
+    let Some(session) = session else {
+        return json!({ "state": "stopped" });
+    };
+    let completed = session.turn.as_ref().map_or(0, |t| t.completed_turns);
+    match session.status {
+        SessionStatus::Running => match &session.turn {
+            Some(turn) => json!({
+                "state": turn.state,
+                "confirmed": turn.confirmed,
+                "completedTurns": turn.completed_turns,
+                "message": turn.message,
+                "sinceMs": turn.since_ms,
+            }),
+            None => json!({ "state": "unknown", "confirmed": false, "completedTurns": 0 }),
+        },
+        SessionStatus::Stopping => json!({ "state": "stopping", "completedTurns": completed }),
+        SessionStatus::Exited { code, stopped } => json!({
+            "state": "exited",
+            "exitCode": code,
+            "stoppedByRequest": stopped,
+            // Ended on its own with a failure code (or no code): a crash or a fatal error.
+            "crashed": !stopped && code != Some(0),
+            "completedTurns": completed,
+        }),
+    }
+}
+
+impl Until {
+    fn reached(self, session: Option<&SessionInfo>) -> bool {
+        let Some(session) = session else {
+            return matches!(self, Until::Exited | Until::Any);
+        };
+        if matches!(session.status, SessionStatus::Exited { .. }) {
+            return matches!(self, Until::Exited | Until::Any);
+        }
+        if session.status != SessionStatus::Running {
+            return false;
+        }
+        let state = session.turn.as_ref().map(|t| t.state);
+        let idle = matches!(
+            state,
+            Some(TurnState::Ready | TurnState::TurnComplete | TurnState::Idle)
+        );
+        let attention = matches!(
+            state,
+            Some(TurnState::WaitingPermission | TurnState::WaitingInput)
+        );
+        match self {
+            Until::Idle => idle,
+            Until::Attention => attention,
+            Until::Exited => false,
+            Until::Any => idle || attention,
         }
     }
 }

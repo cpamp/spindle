@@ -90,10 +90,15 @@ pub fn is_batch_file(path: &Path) -> bool {
 /// Batch files are run as `cmd.exe /d /v:off /c %AO_LAUNCH%`. The variable reference contains
 /// no spaces or quotes, so it survives portable-pty's quoting untouched; cmd.exe expands it
 /// once and then parses the line we quoted for cmd's rules.
+///
+/// Arguments cmd.exe can't carry (`"`, line breaks) are still possible for npm's `.cmd` shims:
+/// the shim is read and the program it wraps (usually `node <script>`) is run directly instead
+/// (D71). `path_env` is the child's PATH, for finding `node`.
 pub fn launch_command(
     program: &Path,
     args: &[String],
     comspec: &Path,
+    path_env: Option<&OsStr>,
 ) -> Result<LaunchCommand, ExeError> {
     if !is_batch_file(program) {
         return Ok(LaunchCommand {
@@ -102,7 +107,20 @@ pub fn launch_command(
             env: Vec::new(),
         });
     }
-    let line = batch_command_line(program, args)?;
+    let line = match batch_command_line(program, args) {
+        Ok(line) => line,
+        Err(e) => {
+            return match npm_shim_target(program, path_env) {
+                Some(mut target) => {
+                    tracing::info!(shim = %program.display(), program = %target.program.display(),
+                        "running the npm shim's target directly for arguments cmd.exe can't carry");
+                    target.args.extend_from_slice(args);
+                    Ok(target)
+                }
+                None => Err(e),
+            };
+        }
+    };
     Ok(LaunchCommand {
         program: comspec.to_path_buf(),
         args: ["/d", "/v:off", "/c"]
@@ -112,6 +130,113 @@ pub fn launch_command(
             .collect(),
         env: vec![(BATCH_LAUNCH_VAR.to_string(), line)],
     })
+}
+
+/// Largest shim file that is read; npm's are a few hundred bytes.
+const SHIM_MAX: u64 = 16 * 1024;
+
+/// The program and leading arguments an npm `cmd-shim` runs, if `shim` is one: its last line
+/// that forwards `%*` names them, with `%dp0%` (the shim's folder) and `%_prog%` (`node.exe`
+/// beside the shim, else `node` on PATH) as the only variables. Anything else is not a shim we
+/// can run safely without cmd.exe, so `None`.
+pub fn npm_shim_target(shim: &Path, path_env: Option<&OsStr>) -> Option<LaunchCommand> {
+    use std::io::Read;
+    let dir = shim.parent()?;
+    let mut text = String::new();
+    std::fs::File::open(shim)
+        .ok()?
+        .take(SHIM_MAX)
+        .read_to_string(&mut text)
+        .ok()?;
+    let line = text.lines().rev().find(|l| l.contains("%*"))?;
+    let before = &line[..line.find("%*")?];
+    let tokens = shim_tokens(before)?;
+    // The command is whatever follows the last unquoted `&` (npm's `… & "%_prog%" "…" %*`).
+    let start = tokens
+        .iter()
+        .rposition(|(t, quoted)| !quoted && t == "&")
+        .map_or(0, |i| i + 1);
+    let mut words = Vec::new();
+    for (token, quoted) in &tokens[start..] {
+        if !quoted && token.contains(['&', '|', '<', '>', '(', ')', '^']) {
+            return None;
+        }
+        words.push(expand_shim_word(token, dir, path_env)?);
+    }
+    let (program, rest) = words.split_first()?;
+    let program = PathBuf::from(program);
+    if !is_launchable(&program) || is_batch_file(&program) {
+        return None;
+    }
+    if rest.iter().any(|a| !Path::new(a).is_file()) {
+        return None;
+    }
+    Some(LaunchCommand {
+        program,
+        args: rest.to_vec(),
+        env: Vec::new(),
+    })
+}
+
+/// Splits on whitespace, keeping `"…"` together; each token says whether it was quoted.
+fn shim_tokens(text: &str) -> Option<Vec<(String, bool)>> {
+    let mut tokens = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+        } else if c == '"' {
+            chars.next();
+            let token: String = chars.by_ref().take_while(|&c| c != '"').collect();
+            tokens.push((token, true));
+        } else {
+            let mut token = String::new();
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() || c == '"' {
+                    break;
+                }
+                token.push(c);
+                chars.next();
+            }
+            tokens.push((token, false));
+        }
+    }
+    Some(tokens)
+}
+
+fn expand_shim_word(word: &str, dir: &Path, path_env: Option<&OsStr>) -> Option<String> {
+    if word.eq_ignore_ascii_case("%_prog%") || word.eq_ignore_ascii_case("node") {
+        let local = dir.join("node.exe");
+        let node = if local.is_file() {
+            local
+        } else {
+            resolve("node", dir, path_env).ok()?
+        };
+        return Some(node.to_string_lossy().into_owned());
+    }
+    let mut folder = dir.to_string_lossy().into_owned();
+    folder.push(std::path::MAIN_SEPARATOR);
+    let expanded = ["%dp0%", "%~dp0"]
+        .iter()
+        .fold(word.to_string(), |w, v| replace_ignore_case(&w, v, &folder));
+    if expanded.contains('%') {
+        return None;
+    }
+    // Shims use `\`; keep it portable (Windows accepts either).
+    Some(expanded.replace('\\', std::path::MAIN_SEPARATOR_STR))
+}
+
+fn replace_ignore_case(text: &str, from: &str, to: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::new();
+    let mut last = 0;
+    for (i, _) in lower.match_indices(&from.to_ascii_lowercase()) {
+        out.push_str(&text[last..i]);
+        out.push_str(to);
+        last = i + from.len();
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 /// The command interpreter used for batch files.
@@ -251,6 +376,7 @@ mod tests {
             Path::new("C:/tools/app.exe"),
             &args(&["a b", "\"q\""]),
             Path::new("cmd.exe"),
+            None,
         )
         .unwrap();
         assert_eq!(cmd.program, Path::new("C:/tools/app.exe"));
@@ -272,6 +398,7 @@ mod tests {
                 "C:\\my dir\\",
             ]),
             Path::new("C:/Windows/System32/cmd.exe"),
+            None,
         )
         .unwrap();
         assert_eq!(cmd.program, Path::new("C:/Windows/System32/cmd.exe"));
@@ -292,8 +419,13 @@ mod tests {
             ("say \"hi\"", "a double quote"),
             ("two\nlines", "a line break"),
         ] {
-            let err = launch_command(Path::new("x.bat"), &args(&["ok", arg]), Path::new("cmd"))
-                .unwrap_err();
+            let err = launch_command(
+                Path::new("x.bat"),
+                &args(&["ok", arg]),
+                Path::new("cmd"),
+                None,
+            )
+            .unwrap_err();
             match err {
                 ExeError::UnsafeBatchArgument {
                     index, what: got, ..
@@ -303,6 +435,113 @@ mod tests {
                 }
                 other => panic!("unexpected {other:?}"),
             }
+        }
+    }
+
+    /// What npm's cmd-shim writes for a JS bin (codex, claude), and for a native one.
+    const NODE_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n";
+    const NATIVE_SHIM: &str = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\"%dp0%\\node_modules\\tool\\bin\\tool.exe\"   %*\r\n";
+
+    fn shim_dir(name: &str, shim: &str, files: &[&str]) -> PathBuf {
+        let dir = temp_dir(name);
+        fs::write(dir.join("codex.cmd"), shim).unwrap();
+        for file in files {
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            make_executable(&path);
+        }
+        dir
+    }
+
+    #[test]
+    fn npm_shims_run_their_target_for_arguments_cmd_cannot_carry() {
+        let dir = shim_dir(
+            "shim-node",
+            NODE_SHIM,
+            &["node.exe", "node_modules/@openai/codex/bin/codex.js"],
+        );
+        let prompt = "line 1\nline \"2\" with % ^ & | < > ! and 'quotes'";
+        let cmd = launch_command(
+            &dir.join("codex.cmd"),
+            &args(&["--no-daemon", "--", prompt]),
+            Path::new("cmd.exe"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cmd.program, dir.join("node.exe"));
+        assert_eq!(
+            Path::new(&cmd.args[0]).canonicalize().unwrap(),
+            dir.join("node_modules/@openai/codex/bin/codex.js")
+                .canonicalize()
+                .unwrap()
+        );
+        assert_eq!(cmd.args[1..], args(&["--no-daemon", "--", prompt]));
+        assert!(cmd.env.is_empty());
+        // Ordinary arguments still go through cmd.exe, as before.
+        let plain = launch_command(
+            &dir.join("codex.cmd"),
+            &args(&["--no-daemon"]),
+            Path::new("cmd.exe"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(plain.program, Path::new("cmd.exe"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shims_find_node_on_path_or_run_native_targets() {
+        let bin = temp_dir("shim-path-node");
+        make_executable(&bin.join(if cfg!(windows) { "node.exe" } else { "node" }));
+        let dir = shim_dir(
+            "shim-no-local-node",
+            NODE_SHIM,
+            &["node_modules/@openai/codex/bin/codex.js"],
+        );
+        let path = std::env::join_paths([&bin]).unwrap();
+        let target = npm_shim_target(&dir.join("codex.cmd"), Some(&path)).unwrap();
+        assert_eq!(target.program.parent().unwrap(), bin);
+        assert!(npm_shim_target(&dir.join("codex.cmd"), Some(OsStr::new(""))).is_none());
+
+        let native = shim_dir(
+            "shim-native",
+            NATIVE_SHIM,
+            &["node_modules/tool/bin/tool.exe"],
+        );
+        let target = npm_shim_target(&native.join("codex.cmd"), None).unwrap();
+        assert!(target.program.ends_with("tool.exe"));
+        assert!(target.args.is_empty());
+        for dir in [bin, dir, native] {
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn other_batch_files_are_not_guessed_at() {
+        for (name, body) in [
+            ("shim-env", "@echo off\r\n\"%dp0%\\%TOOL%.exe\" %*\r\n"),
+            ("shim-pipe", "@echo off\r\nnode.exe x.js | more %*\r\n"),
+            ("shim-none", "@echo off\r\necho hi\r\n"),
+            // The script it names doesn't exist.
+            ("shim-missing", NODE_SHIM),
+        ] {
+            let dir = shim_dir(name, body, &["node.exe"]);
+            assert!(
+                npm_shim_target(&dir.join("codex.cmd"), None).is_none(),
+                "{name}"
+            );
+            let err = launch_command(
+                &dir.join("codex.cmd"),
+                &args(&["two\nlines"]),
+                Path::new("cmd.exe"),
+                None,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, ExeError::UnsafeBatchArgument { .. }),
+                "{name}"
+            );
+            fs::remove_dir_all(dir).unwrap();
         }
     }
 }

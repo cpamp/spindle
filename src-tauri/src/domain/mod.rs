@@ -136,6 +136,8 @@ pub struct SessionInfo {
     pub usage: Option<Usage>,
     /// Organizer MCP for this launch; `None` when the agent didn't have it enabled at launch.
     pub organizer: Option<OrganizerState>,
+    /// Turn state as providers report it, for the organizer (D70); agent sessions only.
+    pub turn: Option<crate::notifications::turns::TurnSummary>,
     pub started_at_ms: u64,
 }
 

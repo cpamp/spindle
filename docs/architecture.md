@@ -18,6 +18,7 @@ src-tauri/src/
     events.rs           provider hook payloads → normalized attention events (pure parsers)
     hook.rs             `attention-hook` helper: run by provider hooks, forwards over IPC
     attention.rs        per-session attention tracker (raise/clear/quiet/debounce; pure)
+    turns.rs            per-session turn state and final messages for the organizer (pure; D70)
     activity.rs         per-session working/idle tracker (hook edges + output timing; pure)
     bell.rs             BEL detector that skips OSC/DCS string terminators
     toast.rs            Windows toasts with click activation
@@ -407,3 +408,10 @@ Agent CLI ── MCP stdio ──> <app exe> organizer-mcp            (bridge.rs
   the prompt by a provider event (`SessionStart` or turn complete) with nothing sent since.
 - **UI.** Organizer mutations emit `tree-changed` (sidebar reload); new sessions arrive through
   `sessions-changed` as usual.
+- **Turns (D70).** `Entry.turns` (`TurnLog`) is fed by `handle_hook` (provider events, any focus)
+  and by the ticker's working/idle changes; `SessionInfo.turn` carries its summary. Final messages
+  stay in the log (`turn_results`). `publish` bumps a generation counter and notifies a condvar, so
+  `wait_for(timeout, predicate)` wakes on every session change; `wait_for_agent` and `stop_agent`
+  use it.
+- **Launch arguments (D71).** A batch file that can't take an argument is read as an npm shim and
+  its target run directly; otherwise the initial prompt goes to a file under `organizer/prompts`.
