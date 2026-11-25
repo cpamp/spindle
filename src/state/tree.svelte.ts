@@ -13,6 +13,8 @@ class TreeStore {
 
   async init(): Promise<void> {
     await listen("agent-session-changed", () => { void this.refresh(); });
+    // Organizer MCP created a feature, workspace or agent.
+    await listen("tree-changed", () => { void this.refresh(); });
     this.providers = await listProviders();
     await this.refresh();
   }

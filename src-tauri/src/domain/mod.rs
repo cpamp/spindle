@@ -134,7 +134,24 @@ pub struct SessionInfo {
     pub activity: Option<Activity>,
     /// Last reported context and plan usage, while running.
     pub usage: Option<Usage>,
+    /// Organizer MCP for this launch; `None` when the agent didn't have it enabled at launch.
+    pub organizer: Option<OrganizerState>,
     pub started_at_ms: u64,
+}
+
+/// Whether a session launched with Organizer MCP can use it. Runtime only, never saved; the saved
+/// preference is `Agent::organizer_mcp_enabled`, which applies at the next launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrganizerState {
+    /// The session has the organizer server and a valid credential.
+    Active,
+    /// Turned off while running: every call fails, but the CLI lists the tools until restarted.
+    Revoked,
+    /// The provider has no per-session MCP configuration; launched without it.
+    Unsupported,
+    /// The app's organizer endpoint couldn't be started; launched without it.
+    Unavailable,
 }
 
 /// A named group of repos, which features can span.
@@ -233,6 +250,12 @@ pub struct Agent {
     pub env_overrides: BTreeMap<String, String>,
     pub last_provider_session_id: Option<String>,
     pub notifications_enabled: bool,
+    /// Gives the agent's next launch the Organizer MCP server. Only the desktop user sets it.
+    #[serde(default)]
+    pub organizer_mcp_enabled: bool,
+    /// The agent that started this one through Organizer MCP, if any.
+    #[serde(default)]
+    pub created_by_agent_id: Option<String>,
 }
 
 /// Everything saved, as flat lists; the frontend builds the sidebar tree from it.
@@ -337,6 +360,8 @@ pub struct ProviderInfo {
     pub id: ProviderId,
     pub display_name: &'static str,
     pub session_ids: SessionIdSupport,
+    /// The CLI can be given the Organizer MCP server for a session.
+    pub organizer_mcp: bool,
 }
 
 /// How a provider's own session (conversation) ID can be obtained.

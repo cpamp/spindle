@@ -25,11 +25,15 @@ which = "8"
 uuid = { version = "1", features = ["v4"] }
 rusqlite = { version = "0.41", features = ["bundled"] }
 tauri-plugin-dialog = "2.7"
+# Organizer MCP credentials: OS CSPRNG tokens, stored only as SHA-256 digests.
+getrandom = "0.3"
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_IO",

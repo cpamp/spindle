@@ -121,6 +121,18 @@ pub async fn open_workspace_shell(
     manager.open_workspace_shell(&id, kind).map_err(user_error)
 }
 #[tauri::command]
+pub async fn open_repo_folder(manager: State<'_, SessionManager>, id: String) -> CommandResult<()> {
+    manager.open_repo_folder(&id).map_err(user_error)
+}
+#[tauri::command]
+pub async fn open_repo_shell(
+    manager: State<'_, SessionManager>,
+    id: String,
+    kind: ShellWindow,
+) -> CommandResult<()> {
+    manager.open_repo_shell(&id, kind).map_err(user_error)
+}
+#[tauri::command]
 pub async fn delete_workspace(manager: State<'_, SessionManager>, id: String) -> CommandResult<()> {
     manager.delete_workspace(&id).map_err(user_error)
 }

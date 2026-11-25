@@ -5,9 +5,9 @@ import { startOptions } from "./start";
 
 const agent = (id: string | null): Agent => ({
   id: "a", name: "a", provider: "codex", workspaceId: "w", executable: null, extraArgs: [],
-  envOverrides: {}, lastProviderSessionId: id, notificationsEnabled: true,
+  envOverrides: {}, lastProviderSessionId: id, notificationsEnabled: true, organizerMcpEnabled: false, createdByAgentId: null,
 });
-const provider = (sessionIds: SessionIdSupport): ProviderInfo => ({ id: "codex", displayName: "Codex CLI", sessionIds });
+const provider = (sessionIds: SessionIdSupport): ProviderInfo => ({ id: "codex", displayName: "Codex CLI", sessionIds, organizerMcp: true });
 const workspace = (missing: boolean): Workspace => ({
   id: "w", repoId: "r", featureId: null, name: "w", path: "C:/w", kind: "plain", branch: null, missing,
 });

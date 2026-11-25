@@ -20,6 +20,9 @@ export interface Attention {
 
 export type Activity = "working" | "idle";
 
+/** Organizer MCP for one launch (not the saved preference, which applies at the next launch). */
+export type OrganizerState = "active" | "revoked" | "unsupported" | "unavailable";
+
 /** Context and plan usage from Claude Code's status line; any field can be missing. */
 export interface Usage {
   contextUsed: number | null;
@@ -46,6 +49,8 @@ export interface SessionInfo {
   activity: Activity | null;
   /** Last reported usage while running; only Claude Code reports it. */
   usage: Usage | null;
+  /** Set while running if the agent had Organizer MCP enabled at launch. */
+  organizer: OrganizerState | null;
   startedAtMs: number;
 }
 

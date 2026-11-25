@@ -15,7 +15,8 @@ const REPO_COLUMNS: &str = "id, project_id, name, root_path, default_branch";
 const FEATURE_COLUMNS: &str = "id, project_id, name, branch, folder";
 const WORKSPACE_COLUMNS: &str = "id, repo_id, feature_id, name, path, kind, branch";
 const AGENT_COLUMNS: &str = "id, name, provider, workspace_id, executable, extra_args, \
-                             env_overrides, last_provider_session_id, notifications_enabled";
+                             env_overrides, last_provider_session_id, notifications_enabled, \
+                             organizer_mcp_enabled, created_by_agent_id";
 
 const PROVIDER_PATHS_KEY: &str = "provider_paths";
 const TERMINAL_KEY: &str = "terminal";
@@ -79,6 +80,8 @@ fn agent_row(row: &Row) -> rusqlite::Result<Agent> {
             .map_err(|_| invalid_column(6, "environment overrides"))?,
         last_provider_session_id: row.get(7)?,
         notifications_enabled: row.get(8)?,
+        organizer_mcp_enabled: row.get(9)?,
+        created_by_agent_id: row.get(10)?,
     })
 }
 
@@ -280,7 +283,8 @@ impl Store {
         query(
             &self.conn(),
             "SELECT a.id, a.name, a.provider, a.workspace_id, a.executable, a.extra_args,
-                    a.env_overrides, a.last_provider_session_id, a.notifications_enabled
+                    a.env_overrides, a.last_provider_session_id, a.notifications_enabled,
+                    a.organizer_mcp_enabled, a.created_by_agent_id
              FROM agents a JOIN workspaces w ON w.id = a.workspace_id
              WHERE w.repo_id = ?1 ORDER BY a.created_at, a.rowid",
             [repo_id],
@@ -293,7 +297,8 @@ impl Store {
         query(
             &self.conn(),
             "SELECT a.id, a.name, a.provider, a.workspace_id, a.executable, a.extra_args,
-                    a.env_overrides, a.last_provider_session_id, a.notifications_enabled
+                    a.env_overrides, a.last_provider_session_id, a.notifications_enabled,
+                    a.organizer_mcp_enabled, a.created_by_agent_id
              FROM agents a JOIN workspaces w ON w.id = a.workspace_id
              WHERE w.kind = 'feature' AND w.feature_id = ?1 ORDER BY a.created_at, a.rowid",
             [feature_id],
@@ -306,7 +311,8 @@ impl Store {
         query(
             &self.conn(),
             "SELECT a.id, a.name, a.provider, a.workspace_id, a.executable, a.extra_args,
-                    a.env_overrides, a.last_provider_session_id, a.notifications_enabled
+                    a.env_overrides, a.last_provider_session_id, a.notifications_enabled,
+                    a.organizer_mcp_enabled, a.created_by_agent_id
              FROM agents a JOIN workspaces w ON w.id = a.workspace_id
              JOIN features f ON f.id = w.feature_id
              WHERE w.kind = 'feature' AND f.project_id = ?1 ORDER BY a.created_at, a.rowid",
@@ -482,8 +488,8 @@ impl Store {
         self.conn().execute(
             "INSERT INTO agents (id, name, provider, workspace_id, executable, extra_args,
                                  env_overrides, last_provider_session_id, notifications_enabled,
-                                 created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                                 organizer_mcp_enabled, created_by_agent_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 a.id,
                 a.name,
@@ -494,6 +500,8 @@ impl Store {
                 json(&a.env_overrides),
                 a.last_provider_session_id,
                 a.notifications_enabled,
+                a.organizer_mcp_enabled,
+                a.created_by_agent_id,
                 now_ms()
             ],
         )?;
@@ -504,7 +512,7 @@ impl Store {
         Ok(self.conn().execute(
             "UPDATE agents SET name = ?2, provider = ?3, workspace_id = ?4, executable = ?5,
                                extra_args = ?6, env_overrides = ?7, last_provider_session_id = ?8,
-                               notifications_enabled = ?9
+                               notifications_enabled = ?9, organizer_mcp_enabled = ?10
              WHERE id = ?1",
             params![
                 a.id,
@@ -515,7 +523,8 @@ impl Store {
                 json(&a.extra_args),
                 json(&a.env_overrides),
                 a.last_provider_session_id,
-                a.notifications_enabled
+                a.notifications_enabled,
+                a.organizer_mcp_enabled
             ],
         )? > 0)
     }
@@ -627,6 +636,8 @@ mod tests {
             env_overrides: BTreeMap::from([("K".into(), "v=1 ü".into())]),
             last_provider_session_id: Some("0b0f4bb2-8a5e-4f3e-9d4b-1c2d3e4f5a6b".into()),
             notifications_enabled: false,
+            organizer_mcp_enabled: false,
+            created_by_agent_id: None,
         }
     }
 
@@ -869,6 +880,39 @@ mod tests {
                 .is_err()
         );
         assert!(store.repo("r-new").unwrap().is_none());
+    }
+
+    #[test]
+    fn version_3_agents_get_organizer_mcp_off() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        super::super::migrate(&mut conn, &super::super::MIGRATIONS[..3]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO repos (id, name, root_path, created_at) VALUES ('r1', 'Repo', 'C:/r', 0);
+             INSERT INTO workspaces VALUES ('w1', 'r1', NULL, 'root', 'C:/r', 'main', NULL, 0);
+             INSERT INTO agents (id, workspace_id, name, provider, created_at)
+                 VALUES ('a1', 'w1', 'old', 'claude_code', 0);",
+        )
+        .unwrap();
+        super::super::migrate(&mut conn, super::super::MIGRATIONS).unwrap();
+        let store = Store {
+            conn: std::sync::Mutex::new(conn),
+        };
+        let agent = store.agent("a1").unwrap().unwrap();
+        assert!(!agent.organizer_mcp_enabled);
+        assert_eq!(agent.created_by_agent_id, None);
+        // The creator link survives a round trip and clears when the creator is deleted.
+        let mut child = agent.clone();
+        child.id = "a2".into();
+        child.created_by_agent_id = Some("a1".into());
+        child.organizer_mcp_enabled = true;
+        store.insert_agent(&child).unwrap();
+        assert_eq!(store.agent("a2").unwrap().unwrap(), child);
+        store.delete_agent("a1").unwrap();
+        assert_eq!(
+            store.agent("a2").unwrap().unwrap().created_by_agent_id,
+            None
+        );
     }
 
     #[test]

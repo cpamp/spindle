@@ -2,8 +2,8 @@
 //! `--settings <file>` (D36). The status line reports context and plan usage to the app, then
 //! runs the user's own status line.
 use super::{
-    AttentionSetup, HookCommand, LaunchRequest, LaunchSpec, Provider, ProviderError,
-    SessionIdSupport,
+    AttentionSetup, HookCommand, LaunchRequest, LaunchSpec, OrganizerLaunch, OrganizerSetup,
+    Provider, ProviderError, SessionIdSupport,
 };
 use crate::domain::ProviderId;
 use crate::notifications::hook::SUBCOMMAND;
@@ -11,6 +11,7 @@ use crate::notifications::status_line;
 use std::path::{Path, PathBuf};
 
 const HOOKS_FILE: &str = "claude-hooks.json";
+const MCP_FILE: &str = "claude-mcp.json";
 
 pub struct ClaudeCode;
 
@@ -50,6 +51,7 @@ impl ClaudeCode {
             id.into(),
         ];
         args.extend(request.args.clone());
+        super::push_prompt(&mut args, request);
         Ok(LaunchSpec {
             program: self.resolve_executable(request)?,
             args,
@@ -116,6 +118,39 @@ impl Provider for ClaudeCode {
             ..AttentionSetup::default()
         }
     }
+    fn supports_organizer(&self) -> bool {
+        true
+    }
+    /// A file, like the hooks, so no `"` reaches a `claude.cmd` shim (D7).
+    fn organizer_setup(&self, launch: &OrganizerLaunch) -> Option<OrganizerSetup> {
+        let path = launch.config_dir.join(MCP_FILE);
+        if let Err(e) = super::write_if_changed(&path, &mcp_config(&launch.program).to_string()) {
+            tracing::warn!(error = %e, "couldn't write the Claude Code MCP configuration");
+            return None;
+        }
+        Some(OrganizerSetup {
+            args: vec!["--mcp-config".into(), path.to_string_lossy().into_owned()],
+        })
+    }
+}
+
+/// The organizer server as a `--mcp-config` file. It holds no secret: the endpoint and token reach
+/// the bridge through the environment, inherited or (if Claude Code filters it) through `${VAR}`
+/// expansion into the bridge's fallback names. `--strict-mcp-config` is not passed, so the user's
+/// own servers still load.
+pub fn mcp_config(program: &Path) -> serde_json::Value {
+    use crate::organizer::{
+        ENDPOINT_VAR, EXPANDED_ENDPOINT_VAR, EXPANDED_TOKEN_VAR, SERVER_NAME, TOKEN_VAR,
+    };
+    serde_json::json!({ "mcpServers": { SERVER_NAME: {
+        "type": "stdio",
+        "command": program,
+        "args": [crate::organizer::bridge::SUBCOMMAND],
+        "env": {
+            EXPANDED_ENDPOINT_VAR: format!("${{{ENDPOINT_VAR}}}"),
+            EXPANDED_TOKEN_VAR: format!("${{{TOKEN_VAR}}}"),
+        },
+    } } })
 }
 
 /// Our status line, keeping the display options of the user's own (which it runs).

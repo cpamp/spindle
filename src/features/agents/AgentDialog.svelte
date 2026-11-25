@@ -12,6 +12,7 @@
   import { joinArgs, splitArgs } from "../sessions/args";
   import { formatEnv, parseEnv } from "./env";
   import { randomAgentName } from "./names";
+  import { ORGANIZER_STATUS_TEXT, organizerStatus } from "./organizer";
 
   const CHOICES: { id: ProviderId; label: string; icon: string }[] = [
     { id: "claude_code", label: "Claude", icon: "M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6 5.6 18.4" },
@@ -29,6 +30,7 @@
   let env = $state(formatEnv(initial?.envOverrides ?? {}));
   let sessionId = $state(initial?.lastProviderSessionId ?? "");
   let notifications = $state(initial?.notificationsEnabled ?? true);
+  let organizer = $state(initial?.organizerMcpEnabled ?? false);
   // Editing is how these options are reached at all, so it starts with them open.
   let advanced = $state(!!initial);
   const info = $derived(treeStore.provider(provider));
@@ -36,6 +38,9 @@
   const session = $derived(initial ? sessionStore.forAgent(initial.id) : undefined);
   const live = $derived(session ? isLive(session) : false);
   const isCustom = $derived(provider === "custom");
+  const organizerSupported = $derived(!!info?.organizerMcp);
+  const organizerNow = $derived(organizerStatus(initial?.organizerMcpEnabled ?? false, info, session));
+  const createdBy = $derived(initial?.createdByAgentId ? treeStore.tree.agents.find((a) => a.id === initial.createdByAgentId) : undefined);
 
   $effect(() => {
     if (live) sessionId = session?.providerSessionId ?? "";
@@ -59,10 +64,11 @@
         ...common,
         lastProviderSessionId: sessionId.trim() || null,
         notificationsEnabled: notifications,
+        organizerMcpEnabled: organizer && organizerSupported,
       });
     }
     else {
-      const created = await createAgent({ ...common, provider, workspaceId });
+      const created = await createAgent({ ...common, provider, workspaceId, organizerMcpEnabled: organizer && organizerSupported });
       await treeStore.refresh();
       // A new agent is started and shown right away; `start` reports its own failures.
       if (workspace) ui.reveal(treeStore.pathTo(workspace));
@@ -83,6 +89,22 @@
     value={provider}
     onchange={choose}
   />
+  <label class="check" title={organizerSupported ? undefined : ORGANIZER_STATUS_TEXT.unsupported}>
+    <input type="checkbox" bind:checked={organizer} disabled={!organizerSupported} /> Organizer MCP
+  </label>
+  {#if organizer && organizerSupported}
+    <p class="hint">
+      Lets this agent create features and worktrees in its project, start agents there with a prompt, check on them
+      and read their output, and send prompts to or stop the agents it started. Anything this agent runs (its shell
+      commands too) can use this access while it runs.{#if initial} Applies from the next launch; turning it off revokes
+      access at once.{/if}
+    </p>
+  {:else if !organizerSupported}
+    <p class="hint">{ORGANIZER_STATUS_TEXT.unsupported}</p>
+  {/if}
+  {#if initial && organizerSupported && organizerNow !== "off"}
+    <p class="hint">Status: {ORGANIZER_STATUS_TEXT[organizerNow]}</p>
+  {/if}
   <button
     type="button"
     class="disclosure"
@@ -116,6 +138,9 @@
     {/if}
     {#if initial}
       <label class="check"><input type="checkbox" bind:checked={notifications} /> OS notifications when this agent needs attention</label>
+    {/if}
+    {#if createdBy}
+      <p class="hint">Started by {createdBy.name} through Organizer MCP.</p>
     {/if}
   {/if}
   <p class="hint">Runs in {workspace?.path}. {initial ? "Changes apply to the next start." : "Starts as soon as it is created."}</p>

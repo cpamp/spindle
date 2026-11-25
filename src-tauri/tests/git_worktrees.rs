@@ -95,6 +95,7 @@ impl Env {
                     vec![]
                 },
                 env_overrides: BTreeMap::new(),
+                organizer_mcp_enabled: false,
             })
             .unwrap()
             .id

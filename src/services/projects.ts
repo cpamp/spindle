@@ -101,3 +101,6 @@ export const deleteWorkspace = (id: string) => invoke<void>("delete_workspace", 
 export const openWorkspaceFolder = (id: string) => invoke<void>("open_workspace_folder", { id });
 /** Opens a shell window outside the app in the workspace folder; "powershell" is Windows only. */
 export const openWorkspaceShell = (id: string, kind: "terminal" | "powershell") => invoke<void>("open_workspace_shell", { id, kind });
+export const openRepoFolder = (id: string) => invoke<void>("open_repo_folder", { id });
+/** Opens a shell window outside the app in the repo's root folder; "powershell" is Windows only. */
+export const openRepoShell = (id: string, kind: "terminal" | "powershell") => invoke<void>("open_repo_shell", { id, kind });

@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0001_initial.sql"),
     include_str!("migrations/0002_project_default_branch.sql"),
     include_str!("migrations/0003_projects_repos.sql"),
+    include_str!("migrations/0004_organizer_mcp.sql"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -232,7 +233,7 @@ pub(crate) mod tests {
             err,
             StorageError::TooNew {
                 found: 99,
-                supported: 3
+                supported: 4
             }
         ));
         assert!(err.to_string().contains("newer version"));

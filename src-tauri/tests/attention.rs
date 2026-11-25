@@ -99,6 +99,7 @@ impl Env {
                 executable: Some(executable.into()),
                 extra_args: args.iter().map(|a| a.to_string()).collect(),
                 env_overrides: BTreeMap::new(),
+                organizer_mcp_enabled: false,
             })
             .unwrap()
     }
@@ -315,6 +316,7 @@ fn notification_toggles_keep_badges() {
         env_overrides: muted.env_overrides.clone(),
         last_provider_session_id: None,
         notifications_enabled: false,
+        organizer_mcp_enabled: false,
     };
     env.manager.update_agent(&muted.id, update).unwrap();
     let muted_id = env.start(&muted);
@@ -342,6 +344,7 @@ fn notification_toggles_keep_badges() {
         env_overrides: muted.env_overrides.clone(),
         last_provider_session_id: None,
         notifications_enabled: true,
+        organizer_mcp_enabled: false,
     };
     let saved = env.manager.update_agent(&muted.id, update).unwrap();
     assert!(saved.notifications_enabled);
@@ -478,6 +481,7 @@ fn provider_hooks_are_injected_before_other_arguments() {
                 executable: None,
                 extra_args: vec!["--model".into(), "m".into()],
                 env_overrides: BTreeMap::new(),
+                organizer_mcp_enabled: false,
             })
             .unwrap()
     };
@@ -507,6 +511,7 @@ fn provider_hooks_are_injected_before_other_arguments() {
                 env_overrides: codex.env_overrides.clone(),
                 last_provider_session_id: Some(id.clone()),
                 notifications_enabled: true,
+                organizer_mcp_enabled: false,
             },
         )
         .unwrap();
@@ -579,6 +584,7 @@ fn conversation_changes_persist_and_resume_the_latest_id_for_both_providers() {
                     executable: None,
                     extra_args: vec![],
                     env_overrides: BTreeMap::new(),
+                    organizer_mcp_enabled: false,
                 })
                 .unwrap()
         };
@@ -638,6 +644,7 @@ fn conversation_changes_persist_and_resume_the_latest_id_for_both_providers() {
                     env_overrides: agent.env_overrides.clone(),
                     last_provider_session_id: Some(first.clone()),
                     notifications_enabled: false,
+                    organizer_mcp_enabled: false,
                 },
             )
             .unwrap();
@@ -772,6 +779,7 @@ fn a_lifecycle_hook_emitted_during_spawn_survives_launch_id_persistence() {
                 executable: None,
                 extra_args: vec![],
                 env_overrides: BTreeMap::new(),
+                organizer_mcp_enabled: false,
             })
             .unwrap();
         let session = env.manager.start_agent(&agent.id, StartMode::New).unwrap();

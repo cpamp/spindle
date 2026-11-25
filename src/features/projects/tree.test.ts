@@ -9,11 +9,11 @@ const workspace = (id: string, repoId: string | null, featureId: string | null, 
 });
 const agent = (id: string, workspaceId: string): Agent => ({
   id, name: id, provider: "custom", workspaceId, executable: "cmd", extraArgs: [], envOverrides: {},
-  lastProviderSessionId: null, notificationsEnabled: true,
+  lastProviderSessionId: null, notificationsEnabled: true, organizerMcpEnabled: false, createdByAgentId: null,
 });
 const session = (id: number, agentId: string, status: SessionStatus, attention: Attention | null = null): SessionInfo => ({
   id, agentId, status, title: agentId, providerSessionId: null, provider: "custom", program: "cmd",
-  args: [], cwd: "C:/", pid: 1, attention, activity: null, usage: null, startedAtMs: 0,
+  args: [], cwd: "C:/", pid: 1, attention, activity: null, usage: null, organizer: null, startedAtMs: 0,
 });
 const hook: Attention = { reason: "permission", strength: "hook", message: "Bash", sinceMs: 1 };
 const bell: Attention = { reason: "bell", strength: "fallback", message: null, sinceMs: 2 };

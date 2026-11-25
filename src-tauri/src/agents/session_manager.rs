@@ -8,15 +8,19 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use super::providers::{HookCommand, LaunchRequest, ProviderError, ProviderRegistry};
+use super::providers::{
+    HookCommand, LaunchRequest, OrganizerLaunch, ProviderError, ProviderRegistry,
+};
 use crate::domain::{
-    AttentionReason, ProviderId, ProviderInfo, SessionId, SessionInfo, SessionStatus, Usage,
+    Activity, AttentionReason, OrganizerState, ProviderId, ProviderInfo, SessionId, SessionInfo,
+    SessionStatus, Usage,
 };
 use crate::notifications::activity::ActivityTracker;
 use crate::notifications::bell::BellDetector;
 use crate::notifications::hook::{ENDPOINT_VAR, SESSION_VAR};
 use crate::notifications::{HookMessage, Notification, Raised, Tracker};
-use crate::platform::ipc;
+use crate::organizer::{self, Registry};
+use crate::platform::{ipc, rpc};
 use crate::storage::{StorageError, Store};
 use crate::terminal::{
     AttachInfo, OutputObserver, OutputSink, PtyError, SpawnSpec, TermSize, TerminalSession,
@@ -44,6 +48,9 @@ pub trait SessionEvents: Send + Sync {
 
     /// A reported conversation ID was persisted; clients reload saved agents.
     fn agent_session_changed(&self) {}
+
+    /// Saved configuration changed other than through the UI (Organizer MCP); clients reload it.
+    fn tree_changed(&self) {}
 }
 
 /// What the user is looking at (D39). An agent is focused only while the window is too.
@@ -63,6 +70,49 @@ impl Focus {
 struct Hooks {
     listener: ipc::Listener,
     command: HookCommand,
+}
+
+/// The Organizer MCP endpoint and credentials, once enabled.
+pub(crate) struct OrganizerRuntime {
+    server: rpc::Server,
+    pub(crate) registry: Arc<Registry>,
+    launch: OrganizerLaunch,
+}
+
+/// A `SessionManager` that doesn't keep the app's state alive, for listeners the state owns.
+#[derive(Clone)]
+pub(crate) struct WeakManager(Weak<Inner>);
+
+impl WeakManager {
+    pub(crate) fn upgrade(&self) -> Option<SessionManager> {
+        self.0.upgrade().map(|inner| SessionManager { inner })
+    }
+}
+
+/// A slice of a session's output (`read_output`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputRead {
+    /// Absolute offset of the first byte returned.
+    pub from: u64,
+    /// Where to continue: the offset just after the bytes returned.
+    pub next: u64,
+    /// The oldest offset the history still holds; output before it is gone.
+    pub start: u64,
+    /// The offset just after the newest output.
+    pub end: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// Whether `deliver_prompt` typed the prompt, or why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    Delivered,
+    NotRunning,
+    NeedsPermission,
+    UserTyping,
+    Working,
+    /// No provider event has confirmed it is at its prompt since it started or last got a prompt.
+    NotReady,
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +174,7 @@ pub(super) struct Inner {
     pub(super) shutting_down: AtomicBool,
     focus: Mutex<Focus>,
     hooks: OnceLock<Hooks>,
+    pub(crate) organizer: OnceLock<OrganizerRuntime>,
 }
 
 pub(super) struct Entry {
@@ -139,6 +190,10 @@ pub(super) struct Entry {
     activity: Arc<Mutex<ActivityTracker>>,
     /// From Claude Code's status line; replaced wholesale by each report.
     usage: Mutex<Option<Usage>>,
+    /// Organizer MCP for this launch, if the agent had it enabled.
+    pub(super) organizer: Mutex<Option<OrganizerState>>,
+    /// When the user last typed into the terminal (not organizer prompts).
+    last_user_input: Mutex<Option<Instant>>,
     term: TerminalSession,
 }
 
@@ -160,6 +215,7 @@ impl SessionManager {
                 agent: None,
             }),
             hooks: OnceLock::new(),
+            organizer: OnceLock::new(),
         });
         let weak = Arc::downgrade(&inner);
         let _ = thread::Builder::new()
@@ -197,6 +253,74 @@ impl SessionManager {
             .map_err(|_| std::io::Error::other("attention hooks are already enabled"))
     }
 
+    /// Starts the Organizer MCP endpoint. Agents with Organizer MCP enabled get the server from
+    /// their next launch on; `program` is the app binary (the bridge), `config_dir` holds provider
+    /// MCP configuration files (no secrets).
+    pub fn enable_organizer(&self, program: PathBuf, config_dir: PathBuf) -> std::io::Result<()> {
+        let registry = Arc::new(Registry::default());
+        let weak = self.downgrade();
+        let served = registry.clone();
+        let server = rpc::Server::start(Arc::new(move |conn: &mut rpc::Conn| {
+            organizer::protocol::serve(conn, &served, |caller, call| match weak.upgrade() {
+                Some(manager) => organizer::service::dispatch(&manager, &caller, call),
+                None => organizer::protocol::Reply::error("Agent Organizer is shutting down."),
+            });
+        }))?;
+        tracing::info!("organizer MCP listening");
+        self.inner
+            .organizer
+            .set(OrganizerRuntime {
+                server,
+                registry,
+                launch: OrganizerLaunch {
+                    program,
+                    config_dir,
+                },
+            })
+            .map_err(|_| std::io::Error::other("Organizer MCP is already enabled"))
+    }
+
+    /// Where the organizer bridge connects, once enabled.
+    pub fn organizer_endpoint(&self) -> Option<String> {
+        self.inner
+            .organizer
+            .get()
+            .map(|o| o.server.endpoint().to_string())
+    }
+
+    pub(crate) fn organizer_registry(&self) -> Option<&Registry> {
+        self.inner.organizer.get().map(|o| &*o.registry)
+    }
+
+    /// Tells clients to reload saved configuration that changed outside the UI.
+    pub(crate) fn notify_tree_changed(&self) {
+        self.inner.events.tree_changed();
+    }
+
+    pub(crate) fn downgrade(&self) -> WeakManager {
+        WeakManager(Arc::downgrade(&self.inner))
+    }
+
+    /// Invalidates the agent's organizer credentials now and marks its running sessions revoked.
+    pub(super) fn revoke_organizer(&self, agent_id: &str) {
+        if let Some(organizer) = self.inner.organizer.get() {
+            organizer.registry.revoke_agent(agent_id);
+        }
+        let mut changed = false;
+        for entry in self.entries() {
+            if entry.info.agent_id.as_deref() == Some(agent_id) {
+                let mut state = lock(&entry.organizer);
+                if *state == Some(OrganizerState::Active) {
+                    *state = Some(OrganizerState::Revoked);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.inner.publish();
+        }
+    }
+
     /// Where hook helpers connect, once enabled.
     pub fn attention_endpoint(&self) -> Option<String> {
         self.inner
@@ -225,19 +349,21 @@ impl SessionManager {
 
     pub fn create(&self, request: CreateSession) -> Result<SessionInfo, SessionError> {
         let _lifecycle = lock(&self.inner.lifecycle);
-        self.create_for_agent(request, None, None)
+        self.create_for_agent(request, None, None, false)
     }
 
     pub fn providers(&self) -> Vec<ProviderInfo> {
         self.inner.providers.all()
     }
 
-    /// `resume` is a provider session ID to continue instead of starting fresh.
+    /// `resume` is a provider session ID to continue instead of starting fresh. `organizer`
+    /// gives the session the Organizer MCP server, where the provider supports it.
     pub(super) fn create_for_agent(
         &self,
         request: CreateSession,
         agent_id: Option<String>,
         resume: Option<&str>,
+        organizer: bool,
     ) -> Result<SessionInfo, SessionError> {
         let cwd = resolve_cwd(&request.launch.cwd)?;
         let launch = LaunchRequest {
@@ -286,6 +412,12 @@ impl SessionManager {
                 .push((ENDPOINT_VAR.into(), hooks.listener.endpoint().into()));
             spec.env.push((SESSION_VAR.into(), id.to_string()));
         }
+        // Never inherited: only an MCP-enabled launch gets these, set below.
+        spec.env.retain(|(key, _)| !organizer::is_reserved(key));
+        let organizer_state = match (&agent_id, organizer) {
+            (Some(agent), true) => Some(self.organizer_launch(provider, agent, id, &mut spec)),
+            _ => None,
+        };
         let attention = Arc::new(Mutex::new(Tracker::default()));
         let activity = Arc::new(Mutex::new(ActivityTracker::new(Instant::now())));
         let observer = agent_id.clone().map(|agent| {
@@ -311,6 +443,7 @@ impl SessionManager {
                 };
                 tracing::info!(session = id, ?code, "session exited");
                 if let Some(inner) = inner.upgrade() {
+                    inner.revoke_session(id);
                     inner.publish();
                 }
             })
@@ -332,11 +465,13 @@ impl SessionManager {
                 cwd: spec.cwd,
                 size: request.size,
                 observer,
+                env_remove: organizer::RESERVED_VARS.map(String::from).to_vec(),
             },
             on_exit,
         )
         .inspect_err(|_| {
             lock(&self.inner.starting).remove(&id);
+            self.inner.revoke_session(id);
         })?;
         tracing::info!(session = id, %program, pid = ?term.pid(), "session started");
 
@@ -354,6 +489,7 @@ impl SessionManager {
             attention: None,
             activity: None,
             usage: None,
+            organizer: organizer_state,
             started_at_ms: now_ms(),
         };
         let entry = Arc::new(Entry {
@@ -365,6 +501,8 @@ impl SessionManager {
             attention,
             activity,
             usage: Mutex::new(None),
+            organizer: Mutex::new(organizer_state),
+            last_user_input: Mutex::new(None),
             term,
         });
         let info = entry.snapshot();
@@ -378,6 +516,33 @@ impl SessionManager {
             self.inner.raise(id, reason, message);
         }
         Ok(info)
+    }
+
+    /// Adds the organizer server to a launch: a fresh token, the provider's per-session MCP
+    /// arguments, and the endpoint and token in the environment. Never fails the launch.
+    fn organizer_launch(
+        &self,
+        provider: &dyn super::providers::Provider,
+        agent_id: &str,
+        session: SessionId,
+        spec: &mut super::providers::LaunchSpec,
+    ) -> OrganizerState {
+        let Some(runtime) = self.inner.organizer.get() else {
+            return OrganizerState::Unavailable;
+        };
+        let Some(setup) = provider.organizer_setup(&runtime.launch) else {
+            return OrganizerState::Unsupported;
+        };
+        let token = runtime.registry.issue(agent_id, session);
+        spec.args.splice(0..0, setup.args);
+        spec.env.push((
+            organizer::ENDPOINT_VAR.into(),
+            runtime.server.endpoint().into(),
+        ));
+        spec.env
+            .push((organizer::TOKEN_VAR.into(), token.expose().into()));
+        tracing::info!(session, "organizer MCP enabled for this launch");
+        OrganizerState::Active
     }
 
     pub fn list(&self) -> Vec<SessionInfo> {
@@ -409,11 +574,65 @@ impl SessionManager {
         Ok(())
     }
 
+    /// The user's input (typing, pastes, terminal replies).
     pub fn write(&self, id: SessionId, data: Vec<u8>) -> Result<(), SessionError> {
         let entry = self.get(id)?;
-        lock(&entry.activity).input(Instant::now());
+        let now = Instant::now();
+        lock(&entry.activity).input(now);
+        *lock(&entry.last_user_input) = Some(now);
         entry.term.write(data);
         Ok(())
+    }
+
+    /// Types `prompt` into the session as one bracketed paste plus Enter, but only while it is
+    /// running, confirmed idle at its prompt, not asking for permission, and the user hasn't just
+    /// typed. Never queues.
+    pub fn deliver_prompt(&self, id: SessionId, prompt: &str) -> Result<Delivery, SessionError> {
+        let entry = self.get(id)?;
+        if *lock(&entry.status) != SessionStatus::Running {
+            return Ok(Delivery::NotRunning);
+        }
+        if lock(&entry.attention)
+            .current()
+            .is_some_and(|a| a.reason == AttentionReason::Permission)
+        {
+            return Ok(Delivery::NeedsPermission);
+        }
+        let now = Instant::now();
+        if lock(&entry.last_user_input)
+            .is_some_and(|t| now.saturating_duration_since(t) < organizer::limits::USER_INPUT_QUIET)
+        {
+            return Ok(Delivery::UserTyping);
+        }
+        // Held from the check to the write, so two deliveries can't both pass.
+        let mut activity = lock(&entry.activity);
+        if activity.current() == Some(Activity::Working) {
+            return Ok(Delivery::Working);
+        }
+        if !activity.ready_for_prompt() {
+            return Ok(Delivery::NotReady);
+        }
+        activity.input(now);
+        activity.prompt_sent();
+        entry.term.write(organizer::text::paste_and_submit(prompt));
+        Ok(Delivery::Delivered)
+    }
+
+    /// Up to `max` bytes of the session's output history from `from`, or the newest `max` bytes.
+    pub fn read_output(
+        &self,
+        id: SessionId,
+        from: Option<u64>,
+        max: usize,
+    ) -> Result<OutputRead, SessionError> {
+        let (start, end, bytes, from) = self.get(id)?.term.read_output(from, max);
+        Ok(OutputRead {
+            next: from + bytes.len() as u64,
+            from,
+            start,
+            end,
+            bytes,
+        })
     }
 
     /// A resize makes the CLI redraw; like typing, that output isn't the agent working.
@@ -426,6 +645,7 @@ impl SessionManager {
     /// Starts stopping the session and returns immediately; the exit arrives as an event.
     pub fn stop(&self, id: SessionId) -> Result<(), SessionError> {
         let entry = self.get(id)?;
+        self.inner.revoke_session(id);
         if entry.begin_stop() {
             self.inner.publish();
             thread::spawn(move || escalate_stop(&entry.term, true));
@@ -436,6 +656,7 @@ impl SessionManager {
     /// Stops the session if needed, then removes it.
     pub fn close(&self, id: SessionId) -> Result<(), SessionError> {
         let entry = self.get(id)?;
+        self.inner.revoke_session(id);
         let inner = self.inner.clone();
         if entry.term.has_exited() {
             inner.remove(id);
@@ -459,6 +680,9 @@ impl SessionManager {
         {
             let _lifecycle = lock(&self.inner.lifecycle);
             self.inner.shutting_down.store(true, Ordering::SeqCst);
+            if let Some(organizer) = self.inner.organizer.get() {
+                organizer.registry.revoke_all();
+            }
             for operation in lock(&self.inner.git_busy).values() {
                 operation.cancellation.store(true, Ordering::SeqCst);
             }
@@ -502,6 +726,12 @@ impl Inner {
             .values()
             .map(|e| e.snapshot())
             .collect()
+    }
+
+    fn revoke_session(&self, id: SessionId) {
+        if let Some(organizer) = self.organizer.get() {
+            organizer.registry.revoke_session(id);
+        }
     }
 
     pub(super) fn publish(&self) {
@@ -613,6 +843,9 @@ impl Inner {
         }
         let activity_changed = {
             let mut activity = lock(&entry.activity);
+            if hook.event.session_start {
+                activity.at_prompt();
+            }
             let started = hook.event.turn_started && activity.turn_started(Instant::now());
             let finished = hook.event.reason == Some(AttentionReason::TurnComplete)
                 && activity.turn_finished();
@@ -726,6 +959,9 @@ impl Entry {
                 .flatten(),
             usage: (status == SessionStatus::Running)
                 .then(|| *lock(&self.usage))
+                .flatten(),
+            organizer: (status == SessionStatus::Running)
+                .then(|| *lock(&self.organizer))
                 .flatten(),
             ..self.info.clone()
         }

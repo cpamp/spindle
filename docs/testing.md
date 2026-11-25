@@ -677,3 +677,35 @@ also passed. Existing Windows user data was inspected read-only and left unchang
 | 9.2 | Bundled ConPTY in use | Start a session, then check its process tree in Task Manager or Process Explorer | `OpenConsole.exe` (not `conhost.exe`) hosts the session |
 | 9.3 | Paste guard | Paste multi-line text into PowerShell or `cmd` | Dialog shows the line count. Cancel sends nothing, Paste as one line sends the joined text with no Enter, Paste anyway sends it as-is |
 | 9.4 | Single line | Paste one line with no line break into any session | Pasted directly; no dialog |
+
+## Organizer MCP (D69) — 2026-11-24
+
+### Automated (WSL2 Linux)
+- `cargo test`: unit tests for the transport (`platform::rpc`: round trip, oversized frames,
+  slow clients timing out without blocking others, connection cap, `0700`/`0600` modes), tokens,
+  protocol, bridge JSON-RPC handling, tool schemas, ANSI stripping and prompt sanitizing,
+  provider MCP arguments and the `--` prompt separator, migration 0004.
+- `cargo test --test organizer` (Unix only): a shell stands in for the CLIs. Covers default off,
+  the token canary in the app's environment never reaching a launch, reserved names refused,
+  scope and identical not-found errors on every ID-taking tool, unknown argument fields refused,
+  feature creation, `start_agent` with a prompt starting with `-`, children without tokens,
+  `send_prompt` busy/delivered/user-typing, "not started by you", both limits, `stop_agent`, the
+  real `organizer-mcp` binary run from inside the CLI's shell, toggle-off revocation, stale tokens
+  after relaunch, and no token in SQLite or the organizer config folder.
+- `rpc.rs` type-checks and passes clippy for `x86_64-pc-windows-msvc` (in a scratch crate; the
+  full crate's C dependencies don't cross-compile here).
+
+### Manual checklist (not yet run)
+Use a throwaway `AGENT_ORGANIZER_DATA_DIR`, a project with two Git repos, and record CLI versions.
+1. Claude Code agent: Edit agent → Organizer MCP on → status "On from the next launch" → start.
+   Status "Active"; `/mcp` lists `agent_organizer`. Ask it to call `get_context`.
+2. Ask it to create a feature over both repos, start a Codex agent in the feature folder with a
+   prompt, wait for idle, read its output, send a follow-up, then stop it. The sidebar shows each
+   step live.
+3. Repeat 1–2 with a Codex coordinator (check that `env_vars` passes the token: `get_context`
+   succeeds).
+4. Turn the setting off while it runs: the next call fails, status "Revoked". Restart: the tools
+   are gone.
+5. `send_prompt` while the target is at a permission prompt → `busy`.
+6. Windows: run `cargo test` (rpc, protocol) natively; repeat 1–2 with `claude.cmd`/`codex.cmd`
+   shims and with native executables.

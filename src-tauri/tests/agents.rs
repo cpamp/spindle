@@ -62,6 +62,7 @@ fn shell_agent(workspace_id: &str) -> NewAgent {
             vec![]
         },
         env_overrides: BTreeMap::from([("AO_TEST".into(), "value with spaces".into())]),
+        organizer_mcp_enabled: false,
     }
 }
 
@@ -137,6 +138,7 @@ fn edit(agent: &Agent) -> AgentUpdate {
         env_overrides: agent.env_overrides.clone(),
         last_provider_session_id: agent.last_provider_session_id.clone(),
         notifications_enabled: agent.notifications_enabled,
+        organizer_mcp_enabled: agent.organizer_mcp_enabled,
     }
 }
 

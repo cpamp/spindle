@@ -569,9 +569,7 @@ impl SessionManager {
 
     /// Shows the workspace's folder in the OS file browser.
     pub fn open_workspace_folder(&self, id: &str) -> Result<(), SessionError> {
-        let path = self.existing_workspace_dir(id)?;
-        crate::platform::files::open_in_file_browser(&path)
-            .map_err(|e| invalid(&format!("Couldn't open the file browser: {e}")))
+        open_folder(&folder_still_there(&self.workspace(id)?.path)?)
     }
 
     /// Opens a shell window (outside the app) in the workspace's folder.
@@ -580,21 +578,21 @@ impl SessionManager {
         id: &str,
         kind: crate::platform::shell_window::ShellWindow,
     ) -> Result<(), SessionError> {
-        let path = self.existing_workspace_dir(id)?;
-        crate::platform::shell_window::open_shell_window(&path, kind)
-            .map_err(|e| invalid(&format!("Couldn't open a terminal: {e}")))
+        open_shell(&folder_still_there(&self.workspace(id)?.path)?, kind)
     }
 
-    fn existing_workspace_dir(&self, id: &str) -> Result<PathBuf, SessionError> {
-        let workspace = self.workspace(id)?;
-        let path = PathBuf::from(&workspace.path);
-        if !path.is_dir() {
-            return Err(invalid(&format!(
-                "The folder {} no longer exists.",
-                workspace.path
-            )));
-        }
-        Ok(path)
+    /// Opens the repo's root folder in the system file browser.
+    pub fn open_repo_folder(&self, id: &str) -> Result<(), SessionError> {
+        open_folder(&folder_still_there(&self.repo(id)?.root_path)?)
+    }
+
+    /// Opens a shell window (outside the app) in the repo's root folder.
+    pub fn open_repo_shell(
+        &self,
+        id: &str,
+        kind: crate::platform::shell_window::ShellWindow,
+    ) -> Result<(), SessionError> {
+        open_shell(&folder_still_there(&self.repo(id)?.root_path)?, kind)
     }
 
     /// Forgets the workspace and its agents; the folder stays. Refused while its agents run.
@@ -612,6 +610,27 @@ impl SessionManager {
         }
         self.close_all(finished)
     }
+}
+
+fn folder_still_there(path: &str) -> Result<PathBuf, SessionError> {
+    let dir = PathBuf::from(path);
+    if !dir.is_dir() {
+        return Err(invalid(&format!("The folder {path} no longer exists.")));
+    }
+    Ok(dir)
+}
+
+fn open_folder(path: &std::path::Path) -> Result<(), SessionError> {
+    crate::platform::files::open_in_file_browser(path)
+        .map_err(|e| invalid(&format!("Couldn't open the file browser: {e}")))
+}
+
+fn open_shell(
+    path: &std::path::Path,
+    kind: crate::platform::shell_window::ShellWindow,
+) -> Result<(), SessionError> {
+    crate::platform::shell_window::open_shell_window(path, kind)
+        .map_err(|e| invalid(&format!("Couldn't open a terminal: {e}")))
 }
 
 #[cfg(test)]
@@ -645,6 +664,8 @@ mod tests {
             env_overrides: BTreeMap::new(),
             last_provider_session_id: None,
             notifications_enabled: true,
+            organizer_mcp_enabled: false,
+            created_by_agent_id: None,
         };
         let mut stale = workspace("back", "/restored");
         stale.missing = true; // A stale flag must be recomputed, not trusted.

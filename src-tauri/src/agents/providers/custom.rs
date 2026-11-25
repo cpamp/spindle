@@ -48,6 +48,7 @@ mod tests {
             args: vec!["-a".into(), "two words".into()],
             cwd: std::env::temp_dir(),
             env: vec![("K".into(), "V".into())],
+            initial_prompt: None,
         }
     }
 

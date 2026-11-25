@@ -21,6 +21,9 @@ pub struct LaunchRequest {
     /// Already validated working directory.
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
+    /// A first prompt for the CLI's interactive session, placed after `--` so it can't be read
+    /// as an option.
+    pub initial_prompt: Option<String>,
 }
 
 /// A fully resolved launch: absolute program, final args and env overrides.
@@ -39,6 +42,23 @@ pub struct AttentionSetup {
     /// Makes a hook helper available to provider shells without embedding quoted paths in CLI arguments.
     pub path_prepend: Option<PathBuf>,
     pub env: Vec<(String, String)>,
+    /// Placed before every other argument.
+    pub args: Vec<String>,
+}
+
+/// What a provider needs to give a session the Organizer MCP server. The endpoint and credential
+/// travel in the environment (`organizer::ENDPOINT_VAR`, `organizer::TOKEN_VAR`), never here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrganizerLaunch {
+    /// The app binary; `<program> organizer-mcp` is the stdio bridge.
+    pub program: PathBuf,
+    /// Where a provider may keep session-independent MCP configuration files (no secrets).
+    pub config_dir: PathBuf,
+}
+
+/// Per-session arguments that register the organizer server with the CLI.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OrganizerSetup {
     /// Placed before every other argument.
     pub args: Vec<String>,
 }
@@ -90,6 +110,17 @@ pub trait Provider: Send + Sync {
     fn attention_setup(&self, _hooks: &HookCommand) -> AttentionSetup {
         AttentionSetup::default()
     }
+
+    /// Whether `organizer_setup` can succeed for this CLI at all (shown in the UI).
+    fn supports_organizer(&self) -> bool {
+        false
+    }
+
+    /// Session-scoped MCP configuration for the organizer server. `None` means unsupported: the
+    /// launch goes ahead without it, and never falls back to the user's global configuration.
+    fn organizer_setup(&self, _launch: &OrganizerLaunch) -> Option<OrganizerSetup> {
+        None
+    }
 }
 
 pub struct ProviderRegistry {
@@ -115,8 +146,26 @@ impl ProviderRegistry {
                 id: p.id(),
                 display_name: p.display_name(),
                 session_ids: p.session_id_support(),
+                organizer_mcp: p.supports_organizer(),
             })
             .collect()
+    }
+
+    /// The built-in providers, with each of `overrides` replacing the one with its ID. For tests
+    /// that need a stand-in CLI.
+    pub fn builtin_with(overrides: Vec<Box<dyn Provider>>) -> Self {
+        let mut registry = Self::builtin();
+        for provider in overrides {
+            match registry
+                .providers
+                .iter_mut()
+                .find(|p| p.id() == provider.id())
+            {
+                Some(slot) => *slot = provider,
+                None => registry.providers.push(provider),
+            }
+        }
+        registry
     }
 
     pub fn get(&self, id: ProviderId) -> &dyn Provider {
@@ -184,6 +233,24 @@ fn write_if_changed(path: &Path, contents: &str) -> std::io::Result<()> {
     std::fs::rename(&partial, path)
 }
 
+/// Appends the initial prompt as the final positional argument, after `--`.
+fn push_prompt(args: &mut Vec<String>, request: &LaunchRequest) {
+    if let Some(prompt) = request
+        .initial_prompt
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    {
+        args.push("--".into());
+        args.push(prompt.into());
+    }
+}
+
+/// A TOML literal string (`'…'`), which needs no `"` and so survives `.cmd` shims (D7). `None`
+/// when the value can't be written as one.
+fn toml_literal(value: &str) -> Option<String> {
+    (!value.contains(['\'', '\n', '\r'])).then(|| format!("'{value}'"))
+}
+
 fn validate_id(id: &str) -> Result<(), ProviderError> {
     uuid::Uuid::parse_str(id).map(|_| ()).map_err(|_| {
         ProviderError::InvalidArguments("The provider session ID must be a UUID.".into())
@@ -219,6 +286,7 @@ mod cli_tests {
             args: vec!["--model".into(), "two words".into()],
             cwd: std::env::temp_dir(),
             env: vec![("TEST_PROVIDER_ENV".into(), "a=b".into())],
+            initial_prompt: None,
         }
     }
     #[test]
@@ -422,5 +490,96 @@ mod cli_tests {
             r.executable = request().executable;
             assert!(registry.get(id).new_session(&r).is_ok());
         }
+    }
+
+    #[test]
+    fn initial_prompts_follow_a_separator() {
+        let mut r = request();
+        r.initial_prompt = Some("-p looks like a flag".into());
+        let claude = claude::ClaudeCode.new_session(&r).unwrap();
+        assert_eq!(
+            claude.args[claude.args.len() - 2..],
+            ["--", "-p looks like a flag"]
+        );
+        let codex = codex::Codex.new_session(&r).unwrap();
+        assert_eq!(
+            codex.args,
+            vec![
+                "--no-daemon",
+                "--model",
+                "two words",
+                "--",
+                "-p looks like a flag"
+            ]
+        );
+        let cursor = cursor::CursorAgent.new_session(&r).unwrap();
+        assert_eq!(cursor.args[2..], ["--", "-p looks like a flag"]);
+        r.initial_prompt = Some("  ".into());
+        assert!(
+            !claude::ClaudeCode
+                .new_session(&r)
+                .unwrap()
+                .args
+                .contains(&"--".to_string())
+        );
+    }
+
+    #[test]
+    fn organizer_mcp_is_per_session_and_holds_no_secret() {
+        use crate::organizer::{ENDPOINT_VAR, EXPANDED_TOKEN_VAR, SERVER_NAME, TOKEN_VAR};
+        let dir = std::env::temp_dir().join(format!("ao mcp {}", uuid::Uuid::new_v4()));
+        let launch = OrganizerLaunch {
+            program: PathBuf::from(r"C:\Program Files\Agent Organizer\agent-organizer.exe"),
+            config_dir: dir.clone(),
+        };
+        let claude = claude::ClaudeCode.organizer_setup(&launch).unwrap();
+        let file = dir.join("claude-mcp.json");
+        assert_eq!(
+            claude.args,
+            vec![
+                "--mcp-config".to_string(),
+                file.to_string_lossy().into_owned()
+            ]
+        );
+        assert!(claude.args.iter().all(|a| !a.contains('"')));
+        let written: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let server = &written["mcpServers"][SERVER_NAME];
+        assert_eq!(server["command"], launch.program.to_string_lossy().as_ref());
+        assert_eq!(server["args"], serde_json::json!(["organizer-mcp"]));
+        assert_eq!(
+            server["env"][EXPANDED_TOKEN_VAR],
+            format!("${{{TOKEN_VAR}}}")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let codex = codex::Codex.organizer_setup(&launch).unwrap();
+        assert_eq!(
+            codex.args,
+            vec![
+                "-c".to_string(),
+                format!(
+                    r"mcp_servers.{SERVER_NAME}.command='C:\Program Files\Agent Organizer\agent-organizer.exe'"
+                ),
+                "-c".into(),
+                format!("mcp_servers.{SERVER_NAME}.args=['organizer-mcp']"),
+                "-c".into(),
+                format!("mcp_servers.{SERVER_NAME}.env_vars=['{ENDPOINT_VAR}','{TOKEN_VAR}']"),
+            ]
+        );
+        assert!(codex.args.iter().all(|a| !a.contains('"')));
+        let quoted = OrganizerLaunch {
+            program: PathBuf::from(r"C:\Users\O'Brien\agent-organizer.exe"),
+            config_dir: std::env::temp_dir(),
+        };
+        assert_eq!(codex::Codex.organizer_setup(&quoted), None);
+
+        let registry = ProviderRegistry::builtin();
+        for id in [ProviderId::Cursor, ProviderId::Custom] {
+            assert!(!registry.get(id).supports_organizer());
+            assert_eq!(registry.get(id).organizer_setup(&launch), None);
+        }
+        assert!(registry.get(ProviderId::ClaudeCode).supports_organizer());
+        assert!(registry.get(ProviderId::Codex).supports_organizer());
     }
 }

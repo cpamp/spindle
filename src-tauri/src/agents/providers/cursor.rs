@@ -29,10 +29,12 @@ impl Provider for CursorAgent {
                 "-w",
             ],
         )?;
+        let mut args = request.args.clone();
+        super::push_prompt(&mut args, request);
         Ok(LaunchSpec {
             provider_session_id: None,
             program: self.resolve_executable(request)?,
-            args: request.args.clone(),
+            args,
             env: request.env.clone(),
             cwd: request.cwd.clone(),
         })

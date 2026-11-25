@@ -27,6 +27,9 @@ pub struct ActivityTracker {
     unsolicited: bool,
     /// One bit per recent tick, newest lowest: did it see unsolicited output?
     history: u32,
+    /// A provider event put it at its prompt (session start or finished turn) and nothing has
+    /// started a turn or been sent since. Organizer prompts require it; timing alone never sets it.
+    ready: bool,
 }
 
 impl ActivityTracker {
@@ -37,6 +40,7 @@ impl ActivityTracker {
             last_output: now,
             unsolicited: false,
             history: 0,
+            ready: false,
         }
     }
 
@@ -63,6 +67,7 @@ impl ActivityTracker {
     pub fn turn_started(&mut self, now: Instant) -> bool {
         // The silence timer starts now, so a slow first token doesn't read as idle.
         self.last_output = now;
+        self.ready = false;
         self.set(Activity::Working)
     }
 
@@ -71,7 +76,25 @@ impl ActivityTracker {
         // The final redraw shouldn't count toward a new turn.
         self.history = 0;
         self.unsolicited = false;
+        self.ready = true;
         self.set(Activity::Idle)
+    }
+
+    /// The provider reported a new or resumed session, which waits at its prompt.
+    pub fn at_prompt(&mut self) {
+        if self.state != Some(Activity::Working) {
+            self.ready = true;
+        }
+    }
+
+    /// A prompt was typed for the agent; it isn't ready for another until a provider event says so.
+    pub fn prompt_sent(&mut self) {
+        self.ready = false;
+    }
+
+    /// Whether a provider event confirmed it is at its prompt, with no turn begun since.
+    pub fn ready_for_prompt(&self) -> bool {
+        self.ready && self.state != Some(Activity::Working)
     }
 
     /// Called about once a second. Returns whether the state changed.
@@ -202,5 +225,37 @@ mod tests {
         t.turn_finished();
         spin(&mut t, start, 4, 5);
         assert_eq!(t.current(), Some(Idle));
+    }
+
+    #[test]
+    fn only_provider_events_make_it_ready_for_a_prompt() {
+        let start = Instant::now();
+        let mut t = ActivityTracker::new(start);
+        assert!(!t.ready_for_prompt());
+        // Silence alone reads as idle but isn't confirmation.
+        silent(&mut t, start, 1, 11);
+        assert_eq!(t.current(), Some(Idle));
+        assert!(!t.ready_for_prompt());
+        t.at_prompt();
+        assert!(t.ready_for_prompt());
+        t.prompt_sent();
+        assert!(!t.ready_for_prompt());
+        t.turn_started(ms(start, 12_000));
+        t.at_prompt();
+        assert!(
+            !t.ready_for_prompt(),
+            "a session start mid-turn doesn't count"
+        );
+        t.turn_finished();
+        assert!(t.ready_for_prompt());
+        // Output timing can flip it to working; then it isn't ready, and back at idle it is again.
+        spin(&mut t, start, 13, 16);
+        assert_eq!(t.current(), Some(Working));
+        assert!(!t.ready_for_prompt());
+        silent(&mut t, start, 17, 27);
+        assert_eq!(t.current(), Some(Idle));
+        assert!(t.ready_for_prompt());
+        t.turn_started(ms(start, 28_000));
+        assert!(!t.ready_for_prompt());
     }
 }

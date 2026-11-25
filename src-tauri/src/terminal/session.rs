@@ -63,6 +63,8 @@ pub struct SpawnSpec {
     pub size: TermSize,
     /// Sees every output chunk on the reader thread (attention fallbacks); must be quick.
     pub observer: Option<OutputObserver>,
+    /// Inherited variables the child must not get, unless `env` sets them.
+    pub env_remove: Vec<String>,
 }
 
 pub type OutputObserver = Box<dyn FnMut(&[u8]) + Send>;
@@ -152,6 +154,9 @@ impl TerminalSession {
         cmd.env("COLORTERM", "truecolor");
         if cfg!(unix) {
             cmd.env("TERM", "xterm-256color");
+        }
+        for key in &spec.env_remove {
+            cmd.env_remove(key);
         }
         for (key, value) in spec.env.iter().chain(&launch.env) {
             cmd.env(key, value);
@@ -255,6 +260,17 @@ impl TerminalSession {
         }
         drop(state);
         self.shared.changed.notify_all();
+    }
+
+    /// Up to `max` bytes of history from `from` (clamped to what the ring holds), or the newest
+    /// `max` bytes. Returns the ring's start and end, the bytes, and the offset they start at.
+    pub fn read_output(&self, from: Option<u64>, max: usize) -> (u64, u64, Vec<u8>, u64) {
+        let state = self.shared.lock();
+        let (start, end) = (state.ring.start(), state.ring.end());
+        let from = from
+            .unwrap_or_else(|| end.saturating_sub(max as u64))
+            .clamp(start, end);
+        (start, end, state.ring.read(from, max), from)
     }
 
     /// Queues input for the process. Input after the PTY has closed is dropped.

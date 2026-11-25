@@ -32,6 +32,10 @@ src-tauri/src/
     exe.rs              executable resolution (PATH + PATHEXT), .cmd/.bat launch wrapping
     process_tree.rs     Job Object (Windows) / process group (Unix) per session
     ipc.rs              local one-message IPC: named pipe (Windows) / Unix socket
+    rpc.rs              local request/response IPC (framed, private endpoint, deadlines, cap)
+  organizer/          Organizer MCP (D69): token.rs credentials, protocol.rs hello/call/reply,
+                      tools.rs definitions, service.rs scope + dispatch, bridge.rs `organizer-mcp`,
+                      text.rs ANSI stripping and paste-safe prompts
   commands/           thin #[tauri::command] layer; maps module errors to messages
 src/
   services/           typed wrappers over Tauri commands + frame decoding
@@ -376,3 +380,30 @@ Changes pane and the global action list share it. Cancel uses operation IDs to a
 replacement operation. On close, the app reads the list again and the quit dialog lists both sessions
 and Git actions. Backend shutdown cancels Git first and waits for the guards to be released, including
 when the page itself is unavailable.
+
+## Organizer MCP (D69)
+
+```
+Agent CLI ── MCP stdio ──> <app exe> organizer-mcp            (bridge.rs; env: endpoint + token)
+                               │ platform::rpc: [hello{token}] [call{tool, arguments}] → [reply]
+                               ▼
+               organizer::protocol::serve → Registry.resolve(token) → Caller{agent, session}
+                               ▼
+               organizer::service::dispatch: scope from the caller's workspace, ID checks,
+               limits → SessionManager (create_feature, create_worktree, create_agent_by +
+               start_agent_with(prompt), read_output, deliver_prompt, stop) → events
+```
+
+- **Launch.** `start_agent` passes `organizer_mcp_enabled` to `create_for_agent`. With the runtime
+  enabled (`SessionManager::enable_organizer` at startup) and a provider `organizer_setup`, the
+  registry issues a token for (agent, session); the provider's arguments are prepended and the
+  endpoint and token are added to the child's environment. Every launch first drops all
+  `AGENT_ORGANIZER_MCP_*` variables. `SessionInfo.organizer` reports `active`, `unsupported` or
+  `unavailable`; a toggle-off while running revokes the agent's tokens and shows `revoked`.
+- **Revocation.** `stop`, `close`, the exit callback, a failed spawn, `remove_agent` and `shutdown`
+  remove grants. Nothing is persisted, so an app restart invalidates every token.
+- **Prompts.** Initial prompts go after `--` as the CLI's last argument. Follow-ups use
+  `deliver_prompt`: bracketed paste + CR in one PTY write, only when `ActivityTracker` was put at
+  the prompt by a provider event (`SessionStart` or turn complete) with nothing sent since.
+- **UI.** Organizer mutations emit `tree-changed` (sidebar reload); new sessions arrive through
+  `sessions-changed` as usual.

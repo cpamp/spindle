@@ -1066,3 +1066,65 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   dropping workspaces as a level (a repo still needs several working directories).
 - **Reason:** Per-repo features weren't used. Work for one customer or product spans repos, and an
   agent that sees all of a feature's worktrees side by side needs a shared parent folder.
+
+## Organizer MCP (2026-11-24)
+
+### D69. Organizer MCP v1: a per-agent MCP server backed by the app's own operations
+- **Decision:** Implements `docs/orchestration-plan.md` v1. `agents.organizer_mcp_enabled`
+  (migration 0004, default off; the New agent and Edit agent dialogs set it, above Advanced
+  options; organizer-created agents are always off, whatever the request says) and `agents.created_by_agent_id` (`ON DELETE SET NULL`).
+  - **Bridge.** `<app exe> organizer-mcp` is the stdio MCP server the CLI runs. It speaks a
+    hand-written subset of MCP (newline-delimited JSON-RPC 2.0: `initialize` with protocol
+    versions 2025-06-18 / 2025-03-26 / 2024-11-05, `ping`, `tools/list`, `tools/call`) and
+    forwards each call over `platform::rpc`. It never opens the database.
+  - **Transport (`platform/rpc.rs`).** Separate from the attention channel: u32-LE length-prefixed
+    frames both ways; Unix socket in a fresh `0700` directory (`$XDG_RUNTIME_DIR`, else temp) with
+    a `0600` socket; Windows named pipe with a protected DACL granting only the current user's SID,
+    remote clients rejected. Total read deadline per frame (Unix: re-armed socket timeout; Windows:
+    `CancelIoEx` watchdog), frame caps, at most 16 concurrent connections. One call per
+    connection: a hello frame carrying the token, then the call, then one reply. Bad tokens are
+    answered before the call frame is read.
+  - **Credential.** 256-bit token from the OS CSPRNG (`getrandom`) per MCP-enabled launch, stored
+    as a SHA-256 digest mapped to (agent, runtime session), compared over every grant in constant
+    time. Revoked on stop, close, exit, agent removal, toggle off, failed spawn and shutdown;
+    nothing persists. Passed only as `AGENT_ORGANIZER_MCP_TOKEN` (endpoint:
+    `AGENT_ORGANIZER_MCP_ENDPOINT`) in the CLI's environment. Every launch removes all
+    `AGENT_ORGANIZER_MCP_*` variables first (`SpawnSpec.env_remove`), and agents can't set them.
+  - **Providers.** `Provider::organizer_setup`, launch time only, `None` = unsupported (launch
+    proceeds; `SessionInfo.organizer = unsupported`). Claude Code: `--mcp-config
+    <data>/organizer/claude-mcp.json` (no `--strict-mcp-config`); the file holds no secret, so it is
+    shared and written only when it changes. Its server `env` maps `${AGENT_ORGANIZER_MCP_*}` to
+    `…_FROM_CONFIG` names, which the bridge uses only if the inherited variables are missing, so it
+    works whether or not Claude Code passes its environment to stdio servers. Codex: `-c
+    mcp_servers.agent_organizer.{command,args,env_vars}` with TOML literal strings (no `"`, D7);
+    `env_vars` forwards the two variables (parsing checked with Codex 0.159.2 `codex mcp list`).
+    Cursor and custom: unsupported.
+  - **Scope and tools.** `organizer/service.rs` derives scope from the token only: the caller's
+    workspace's repo's project (or feature's project), or just the repo if it has no project
+    (no feature tools). Every ID is checked; out-of-scope and missing IDs give the same message.
+    Ten allowlisted tools call the existing `SessionManager` methods (lifecycle lock included);
+    arguments reject unknown fields. `send_prompt`/`stop_agent` need `created_by_agent_id` = caller.
+    Agent views never include executable, arguments or environment. Limits: 6 running agents per
+    caller, 8 workspaces per session (a feature folder counts), 32 KiB prompts, 64 KiB reads.
+  - **Prompts.** Initial prompt: the last argument after `--` (`LaunchRequest.initial_prompt`).
+    `send_prompt` types one bracketed paste plus CR in one write, after stripping every control
+    character but `\n`/`\t` (so the text can't end the paste). It requires a running session with
+    no permission attention, no user typing in the last 5 s, and `ActivityTracker::ready_for_prompt`:
+    set by a provider `SessionStart` or turn-complete hook, cleared by a turn start or a delivered
+    prompt, never by output timing alone. Returns `delivered` or `busy` with a reason; never queues.
+  - **UI.** `SessionInfo.organizer`: `active | revoked | unsupported | unavailable`. The agent
+    dialog shows the toggle (disabled for unsupported providers), the effective status and what
+    enabling allows. Organizer mutations emit `tree-changed`; the sidebar reloads.
+- **Alternatives:** `rmcp` (pulls an async runtime into a helper that needs three methods; the
+  subset is ~150 lines with unit tests); a persistent bridge connection (idle connections and
+  deadlines get harder); peer-PID caller identification (plan: PID reuse, Windows parent PIDs);
+  per-session config files for Claude Code (no secret to protect, so one shared file suffices);
+  allowing `send_prompt` on silence-detected idle (could type into a running turn).
+- **Reason:** The plan's v1, with the smallest new surface: one new module, one transport, no new
+  async runtime, and the UI's own operations behind every tool.
+- **Known limits (unverified against live CLIs):** an end-to-end call from real Claude Code and
+  Codex sessions, and the Windows transport, have not been run yet (`docs/testing.md`). An agent
+  started without a prompt can't take `send_prompt` until its CLI reports `SessionStart` (Claude
+  Code does at startup; Codex only with its trusted hook). On Windows, prompts reaching a `.cmd`
+  shim can't contain `"` or line breaks (D7). The text from `read_agent_output` is a best-effort
+  rendering of a full-screen TUI.

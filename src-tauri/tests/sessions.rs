@@ -129,6 +129,7 @@ fn try_start(
                 args: args.iter().map(|a| a.to_string()).collect(),
                 cwd: std::env::temp_dir(),
                 env: Vec::new(),
+                initial_prompt: None,
             },
             size: TermSize {
                 cols: 120,
@@ -229,6 +230,7 @@ fn missing_working_directory_is_a_clear_error() {
                 args: args.iter().map(|a| a.to_string()).collect(),
                 cwd: PathBuf::from("/definitely/missing/ao dir"),
                 env: Vec::new(),
+                initial_prompt: None,
             },
             size: TermSize { cols: 80, rows: 24 },
         })
@@ -748,6 +750,7 @@ fn phase2_installed_providers_share_directory() {
                 executable: None,
                 extra_args: vec![],
                 env_overrides: Default::default(),
+                organizer_mcp_enabled: false,
             })
             .unwrap();
         let session = manager.start_agent(&agent.id, StartMode::New).unwrap();

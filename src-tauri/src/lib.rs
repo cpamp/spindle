@@ -3,6 +3,7 @@ pub mod commands;
 pub mod domain;
 pub mod git;
 pub mod notifications;
+pub mod organizer;
 pub mod platform;
 pub mod storage;
 pub mod terminal;
@@ -21,6 +22,8 @@ const DATA_DIR_VAR: &str = "AGENT_ORGANIZER_DATA_DIR";
 const DATABASE_FILE: &str = "agent-organizer.sqlite3";
 /// Holds provider hook configuration files (decisions D36).
 const ATTENTION_DIR: &str = "attention";
+/// Holds provider MCP configuration for Organizer MCP (no credentials).
+const ORGANIZER_DIR: &str = "organizer";
 const MAIN_WINDOW: &str = "main";
 
 /// Forwards session list changes to the frontend.
@@ -42,6 +45,12 @@ impl SessionEvents for TauriEvents {
     fn workspace_changed(&self, workspace_id: String) {
         if let Err(e) = self.0.emit("workspace-changed", workspace_id) {
             tracing::warn!(error = %e, "emitting workspace-changed failed");
+        }
+    }
+
+    fn tree_changed(&self) {
+        if let Err(e) = self.0.emit("tree-changed", ()) {
+            tracing::warn!(error = %e, "emitting tree-changed failed");
         }
     }
 
@@ -115,6 +124,12 @@ pub fn run() {
             {
                 tracing::warn!(error = %e, "attention hooks unavailable");
             }
+            // Without it, agents with Organizer MCP enabled launch without it (shown as such).
+            if let Err(e) = std::env::current_exe()
+                .and_then(|exe| manager.enable_organizer(exe, dir.join(ORGANIZER_DIR)))
+            {
+                tracing::warn!(error = %e, "Organizer MCP unavailable");
+            }
             let tree = manager.tree()?;
             tracing::info!(
                 projects = tree.projects.len(),
@@ -182,6 +197,8 @@ pub fn run() {
             commands::projects::delete_workspace,
             commands::projects::open_workspace_folder,
             commands::projects::open_workspace_shell,
+            commands::projects::open_repo_folder,
+            commands::projects::open_repo_shell,
             commands::sessions::list_sessions,
             commands::sessions::attach_session,
             commands::sessions::detach_session,

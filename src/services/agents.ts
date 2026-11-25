@@ -9,6 +9,8 @@ export interface ProviderInfo {
   id: ProviderId;
   displayName: string;
   sessionIds: SessionIdSupport;
+  /** The CLI can be given the Organizer MCP server for a session. */
+  organizerMcp: boolean;
 }
 export interface Agent {
   id: string;
@@ -20,6 +22,10 @@ export interface Agent {
   envOverrides: Record<string, string>;
   lastProviderSessionId: string | null;
   notificationsEnabled: boolean;
+  /** Organizer MCP from the agent's next launch. */
+  organizerMcpEnabled: boolean;
+  /** The agent that started this one through Organizer MCP. */
+  createdByAgentId: string | null;
 }
 export interface NewAgent {
   name: string;
@@ -28,6 +34,7 @@ export interface NewAgent {
   executable: string | null;
   extraArgs: string[];
   envOverrides: Record<string, string>;
+  organizerMcpEnabled: boolean;
 }
 export interface AgentUpdate {
   name: string;
@@ -36,6 +43,7 @@ export interface AgentUpdate {
   envOverrides: Record<string, string>;
   lastProviderSessionId: string | null;
   notificationsEnabled: boolean;
+  organizerMcpEnabled: boolean;
 }
 export type StartMode = "new" | "resume";
 
@@ -54,4 +62,5 @@ export const agentUpdate = (agent: Agent): AgentUpdate => ({
   envOverrides: agent.envOverrides,
   lastProviderSessionId: agent.lastProviderSessionId,
   notificationsEnabled: agent.notificationsEnabled,
+  organizerMcpEnabled: agent.organizerMcpEnabled,
 });

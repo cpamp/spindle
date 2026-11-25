@@ -3,7 +3,7 @@
   // Right-click (or the ⋯ button) opens a node's menu; repos and workspaces drag between groups.
   import StatusMark from "../../components/StatusMark.svelte";
   import { sessionStore } from "../../state/sessions.svelte";
-  import { openWorkspaceFolder, openWorkspaceShell, setRepoProject, setWorkspaceFeature, type Feature, type Repo, type Workspace } from "../../services/projects";
+  import { openRepoFolder, openRepoShell, openWorkspaceFolder, openWorkspaceShell, setRepoProject, setWorkspaceFeature, type Feature, type Repo, type Workspace } from "../../services/projects";
   import { treeStore } from "../../state/tree.svelte";
   import { settingsStore } from "../../state/settings.svelte";
   import { ui, type MenuItem } from "../../state/ui.svelte";
@@ -57,6 +57,29 @@
 
   const stopReason = "Stop its running agents first";
 
+  /** The "Open" section shared by agents, workspaces and repos: the folder, a terminal and (Windows) PowerShell. */
+  function openItems(
+    path: string,
+    missing: boolean,
+    folder: () => Promise<void>,
+    shell: (kind: "terminal" | "powershell") => Promise<void>,
+  ): MenuItem[] {
+    const item = (label: string, action: () => Promise<void>): MenuItem => ({
+      label,
+      disabled: missing,
+      title: missing ? `${path} no longer exists` : path,
+      action: () => ui.run(action),
+    });
+    return [
+      item("Open folder", folder),
+      item("Open terminal", () => shell("terminal")),
+      ...(settingsStore.platform.os === "windows" ? [item("Open PowerShell", () => shell("powershell"))] : []),
+    ];
+  }
+
+  const workspaceOpenItems = (workspace: Workspace) =>
+    openItems(workspace.path, workspace.missing, () => openWorkspaceFolder(workspace.id), (kind) => openWorkspaceShell(workspace.id, kind));
+
   function addMenu(): MenuItem[] {
     return [
       { label: "New project…", action: () => ui.open({ kind: "project" }) },
@@ -97,13 +120,8 @@
     return [
       ...(folder ? [{ label: "New agent…", action: () => ui.open({ kind: "agent", workspaceId: folder.workspace.id }) }] : []),
       ...(add.length ? ["separator" as const, ...add] : []),
+      ...(folder ? ["separator" as const, ...workspaceOpenItems(folder.workspace)] : []),
       "separator",
-      {
-        label: "Open folder",
-        disabled: !folder || folder.workspace.missing,
-        title: feature.folder,
-        action: () => folder && ui.run(() => openWorkspaceFolder(folder.workspace.id)),
-      },
       { label: "Rename…", action: () => ui.open({ kind: "rename", target: { kind: "feature", feature } }) },
       "separator",
       {
@@ -139,6 +157,8 @@
       ...(repo.projectId ? [{ label: "New feature with this repo…", action: () => ui.open({ kind: "feature", projectId: repo.projectId ?? "", repoIds: [repo.id] }) }] : []),
       ...features.map((feature) => ({ label: `Add to ${feature.name}…`, action: () => ui.open({ kind: "add-to-feature", feature, repo }) })),
       "separator",
+      ...openItems(repo.rootPath, false, () => openRepoFolder(repo.id), (kind) => openRepoShell(repo.id, kind)),
+      "separator",
       ...projects.map((p) => ({ label: `Move to ${p.name}`, action: () => ui.run(() => moveRepo(repo.id, p.id)) })),
       ...(repo.projectId ? [{ label: "Remove from project", action: () => ui.run(() => moveRepo(repo.id, null)) }] : []),
       ...(projects.length || repo.projectId ? ["separator" as const] : []),
@@ -159,12 +179,8 @@
     return [
       { label: "New agent…", action: () => ui.open({ kind: "agent", workspaceId: workspace.id }) },
       { label: "Review changes", action: () => ui.openReview(workspace) },
-      {
-        label: "Open folder",
-        disabled: workspace.missing,
-        title: workspace.missing ? `${workspace.path} no longer exists` : workspace.path,
-        action: () => ui.run(() => openWorkspaceFolder(workspace.id)),
-      },
+      "separator",
+      ...workspaceOpenItems(workspace),
       "separator",
       ...(workspace.featureId ? [{ label: "Remove from feature", action: () => ui.run(() => moveWorkspace(workspace.id, null)) }] : []),
       { label: "Rename…", action: () => ui.open({ kind: "rename", target: { kind: "workspace", workspace } }) },
@@ -202,20 +218,13 @@
     const shown = ui.layout.panes.some((p) => p.agentId === agent.id);
     const full = !shown && ui.layout.panes.length >= MAX_PANES;
     const fullReason = full ? `A view holds ${MAX_PANES} panes` : undefined;
-    const shell = (label: string, kind: "terminal" | "powershell"): MenuItem => ({
-      label,
-      disabled: workspace.missing,
-      title: workspace.missing ? `${workspace.path} no longer exists` : workspace.path,
-      action: () => ui.run(() => openWorkspaceShell(workspace.id, kind)),
-    });
     return [
       ...lifecycle,
       "separator",
       { label: "Open to the right", disabled: full, title: fullReason, action: () => ui.openBeside(agent.id, "right") },
       { label: "Open below", disabled: full, title: fullReason, action: () => ui.openBeside(agent.id, "bottom") },
       "separator",
-      shell("Open terminal", "terminal"),
-      ...(settingsStore.platform.os === "windows" ? [shell("Open PowerShell", "powershell")] : []),
+      ...workspaceOpenItems(workspace),
       "separator",
       { label: "Rename…", action: () => ui.open({ kind: "rename", target: { kind: "agent", agent } }) },
       { label: "Edit agent…", action: () => ui.open({ kind: "agent", workspaceId: agent.workspaceId, agent }) },

@@ -107,6 +107,22 @@ from unsaved internal runs, so they are not used to choose a Resume ID. Exiting 
 cannot report changes. You can enter a conversation UUID in **Edit agent → Session ID**
 while the agent is stopped. Running agents update this field automatically.
 
+### Organizer MCP
+
+The **Organizer MCP** checkbox in the New agent and Edit agent dialogs (Claude Code and Codex
+agents; off by default) gives the agent's next launch an MCP server through which it can coordinate work in
+its own project: create features and worktrees, start agents there with a prompt, check on them
+and read their output, and send prompts to or stop the agents it started. Agents it starts
+appear in the sidebar like any other and never get Organizer MCP themselves. Turning the
+setting off revokes access at once; the CLI keeps listing the tools until restarted, but every
+call fails.
+
+The app passes the session a credential in its environment, so anything the agent runs,
+including its shell commands, can use the same access while the session is alive. It grants
+nothing outside the agent's project and nothing the agent couldn't already do with its own
+tools; it adds reach across agents. Output read from other agents is untrusted input, and an
+agent can be steered by it into starting agents or sending prompts within that scope.
+
 ## Build a release
 
 Build Windows releases on Windows and Linux releases on Linux using the prerequisites

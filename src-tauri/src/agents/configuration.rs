@@ -14,7 +14,7 @@ use crate::domain::{
 use crate::terminal::TermSize;
 use serde::Deserialize;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NewAgent {
     pub name: String,
@@ -23,6 +23,9 @@ pub struct NewAgent {
     pub executable: Option<String>,
     pub extra_args: Vec<String>,
     pub env_overrides: BTreeMap<String, String>,
+    /// Organizer MCP from the first launch. Never set for agents created through Organizer MCP.
+    #[serde(default)]
+    pub organizer_mcp_enabled: bool,
 }
 
 /// Everything the user can edit. Provider and workspace are fixed once created.
@@ -37,6 +40,9 @@ pub struct AgentUpdate {
     pub last_provider_session_id: Option<String>,
     /// OS notifications for this agent (badges are always shown).
     pub notifications_enabled: bool,
+    /// Organizer MCP from the next launch. Turning it off revokes a running session's access now.
+    #[serde(default)]
+    pub organizer_mcp_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -76,6 +82,12 @@ fn executable(provider: ProviderId, value: Option<String>) -> Result<Option<Stri
 
 fn check_env(env: &BTreeMap<String, String>) -> Result<(), SessionError> {
     for (key, value) in env {
+        if crate::organizer::is_reserved(key) {
+            return Err(SessionError::Configuration(format!(
+                "Environment names starting with {} are reserved for Organizer MCP.",
+                crate::organizer::RESERVED_PREFIX
+            )));
+        }
         if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
             return Err(invalid(
                 "Environment names must be nonempty and contain neither '=' nor NUL; values cannot contain NUL.",
@@ -87,9 +99,23 @@ fn check_env(env: &BTreeMap<String, String>) -> Result<(), SessionError> {
 
 impl SessionManager {
     pub fn create_agent(&self, request: NewAgent) -> Result<Agent, SessionError> {
+        self.create_agent_by(request, None)
+    }
+
+    /// `created_by` is the agent that asked for this one through Organizer MCP; such agents
+    /// never get Organizer MCP themselves.
+    pub(crate) fn create_agent_by(
+        &self,
+        request: NewAgent,
+        created_by: Option<String>,
+    ) -> Result<Agent, SessionError> {
         let name = name(&request.name, "agent")?;
         let executable = executable(request.provider, request.executable)?;
         check_env(&request.env_overrides)?;
+        let organizer_mcp_enabled = request.organizer_mcp_enabled && created_by.is_none();
+        if organizer_mcp_enabled {
+            self.check_organizer_support(request.provider)?;
+        }
         let _lifecycle = lock(&self.inner.lifecycle);
         if self.inner.store.workspace(&request.workspace_id)?.is_none() {
             return Err(invalid("That workspace no longer exists."));
@@ -104,9 +130,22 @@ impl SessionManager {
             env_overrides: request.env_overrides,
             last_provider_session_id: None,
             notifications_enabled: true,
+            organizer_mcp_enabled,
+            created_by_agent_id: created_by,
         };
         self.inner.store.insert_agent(&agent)?;
         Ok(agent)
+    }
+
+    fn check_organizer_support(&self, provider: ProviderId) -> Result<(), SessionError> {
+        let provider = self.inner.providers.get(provider);
+        if !provider.supports_organizer() {
+            return Err(SessionError::Configuration(format!(
+                "{} can't be given Organizer MCP yet: it has no per-session MCP configuration.",
+                provider.display_name()
+            )));
+        }
+        Ok(())
     }
 
     /// Applies to the next start; a running session keeps the configuration it started with.
@@ -148,7 +187,15 @@ impl SessionManager {
             agent.last_provider_session_id = session_id;
         }
         agent.notifications_enabled = update.notifications_enabled;
+        if update.organizer_mcp_enabled && !agent.organizer_mcp_enabled {
+            self.check_organizer_support(agent.provider)?;
+        }
+        let revoke = agent.organizer_mcp_enabled && !update.organizer_mcp_enabled;
+        agent.organizer_mcp_enabled = update.organizer_mcp_enabled;
         self.inner.store.update_agent(&agent)?;
+        if revoke {
+            self.revoke_organizer(id);
+        }
         for entry in lock(&self.inner.sessions).values() {
             if entry.info.agent_id.as_deref() == Some(id) {
                 *lock(&entry.title) = agent.name.clone();
@@ -159,6 +206,16 @@ impl SessionManager {
     }
 
     pub fn start_agent(&self, id: &str, mode: StartMode) -> Result<SessionInfo, SessionError> {
+        self.start_agent_with(id, mode, None)
+    }
+
+    /// Starts the agent, giving the CLI `initial_prompt` as its first prompt.
+    pub(crate) fn start_agent_with(
+        &self,
+        id: &str,
+        mode: StartMode,
+        initial_prompt: Option<String>,
+    ) -> Result<SessionInfo, SessionError> {
         let _lifecycle = lock(&self.inner.lifecycle);
         let store = &self.inner.store;
         let agent = store
@@ -202,6 +259,7 @@ impl SessionManager {
                     args: agent.extra_args.clone(),
                     cwd: workspace.path.into(),
                     env: agent.env_overrides.clone().into_iter().collect(),
+                    initial_prompt,
                 },
                 size: TermSize {
                     cols: 120,
@@ -210,6 +268,7 @@ impl SessionManager {
             },
             Some(id.into()),
             resume,
+            agent.organizer_mcp_enabled,
         )?;
         // The process is already running; a failed write only loses the ID for a later resume.
         if let Err(e) = store.set_agent_session_id(id, info.provider_session_id.as_deref()) {
@@ -232,6 +291,7 @@ impl SessionManager {
         if !self.inner.store.delete_agent(id)? {
             return Err(invalid("That agent no longer exists."));
         }
+        self.revoke_organizer(id);
         for session in sessions {
             self.close(session.id)?;
         }

@@ -1,8 +1,8 @@
 //! Codex: resume by UUID; transcript-backed lifecycle hooks identify conversations.
 //! Turn completion reaches the app through a per-session `-c notify=[…]` override (D36).
 use super::{
-    AttentionSetup, HookCommand, LaunchRequest, LaunchSpec, Provider, ProviderError,
-    SessionIdSupport,
+    AttentionSetup, HookCommand, LaunchRequest, LaunchSpec, OrganizerLaunch, OrganizerSetup,
+    Provider, ProviderError, SessionIdSupport,
 };
 use crate::domain::ProviderId;
 use crate::notifications::hook::SUBCOMMAND;
@@ -36,6 +36,7 @@ impl Codex {
             args.extend(["resume".into(), id.into()]);
         }
         args.extend(request.args.clone());
+        super::push_prompt(&mut args, request);
         Ok(LaunchSpec {
             program: self.resolve_executable(request)?,
             args,
@@ -103,5 +104,30 @@ impl Provider for Codex {
             tracing::warn!("hook helper filename isn't shell-safe; Codex lifecycle tracking off");
         }
         setup
+    }
+    fn supports_organizer(&self) -> bool {
+        true
+    }
+    /// `-c` overrides like `notify`. Codex passes MCP servers only a few default variables plus
+    /// those named in `env_vars` (checked against 0.159.2), so the token stays out of arguments.
+    fn organizer_setup(&self, launch: &OrganizerLaunch) -> Option<OrganizerSetup> {
+        use crate::organizer::{ENDPOINT_VAR, SERVER_NAME, TOKEN_VAR, bridge};
+        let Some(program) = super::toml_literal(&launch.program.to_string_lossy()) else {
+            tracing::warn!(
+                "the app's path can't be written as a TOML literal string; Organizer MCP off"
+            );
+            return None;
+        };
+        let key = format!("mcp_servers.{SERVER_NAME}");
+        Some(OrganizerSetup {
+            args: vec![
+                "-c".into(),
+                format!("{key}.command={program}"),
+                "-c".into(),
+                format!("{key}.args=['{}']", bridge::SUBCOMMAND),
+                "-c".into(),
+                format!("{key}.env_vars=['{ENDPOINT_VAR}','{TOKEN_VAR}']"),
+            ],
+        })
     }
 }
