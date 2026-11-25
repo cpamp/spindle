@@ -1,4 +1,4 @@
-//! `agent-organizer claude-status-line`: Claude Code's status-line command inside a session.
+//! `spindle claude-status-line`: Claude Code's status-line command inside a session.
 //! Reports context and plan usage to the app over local IPC (like the attention hook, D35), then
 //! runs the user's own status line with the same input and prints its output, so their footer
 //! still shows. It never fails Claude Code: errors print nothing.
@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn never_runs_itself_or_an_empty_command() {
-        for command in ["", "  ", "agent-organizer claude-status-line"] {
+        for command in ["", "  ", "spindle claude-status-line"] {
             let status_line = serde_json::json!({ "type": "command", "command": command });
             assert_eq!(user_command(&status_line), None, "{command:?}");
         }

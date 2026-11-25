@@ -11,7 +11,7 @@ This file has three parts:
 
 **Setup.** Windows 11. Run `npm ci`, then `npm run tauri dev` (or a release build from
 `npm run tauri build -- --no-bundle`). Use a throwaway data folder: `set
-AGENT_ORGANIZER_DATA_DIR=%TEMP%\ao-check` before starting. Record the date, the Windows build and
+SPINDLE_DATA_DIR=%TEMP%\ao-check` before starting. Record the date, the Windows build and
 `claude --version` / `codex --version` in the run log below. Use a scratch Git repository with
 one commit, plus a local branch that isn't checked out, in a path **with spaces** (e.g.
 `C:\ao check\repo`). `scripts/check-orphans.ps1` checks for leftover processes.
@@ -80,10 +80,10 @@ Optional installed-CLI smoke: `cargo test --test sessions phase2_installed_provi
 | 6.14 | Sidebar / help | Ctrl+Shift+E, then arrows/Tab/Enter; Ctrl+Shift+/ | Focus moves to the tree; shortcut list opens |
 | 6.15 | Terminal keys win | In PowerShell: Ctrl+C, Ctrl+R (history search, PSReadLine), Ctrl+\ , Ctrl+Left/Right, Alt+F | All reach the terminal as before |
 | 6.16 | Quit confirm | With 2 running agents, close the window | Dialog lists both; Cancel keeps running; Stop all and quit exits; `check-orphans` `OK` |
-| 6.17 | Task Manager | `snapshot`, End task on `agent-organizer.exe`, `check` | `OK` |
+| 6.17 | Task Manager | `snapshot`, End task on `spindle.exe`, `check` | `OK` |
 | 6.18 | Theme | Settings → Theme: Light, Save; then Dark | UI and terminals switch immediately; persists across restart |
 | 6.19 | Errors | Start an agent whose CLI path is wrong; stop an agent twice quickly; Remove worktree with a bad state | Readable message in the error bar or dialog every time; Dismiss clears it |
-| 6.20 | Startup error | Quit; replace `agent-organizer.sqlite3` in the data folder with a text file; start a **release** build | Message box "Agent Organizer couldn't start" with the reason and path; exit; restore the file afterwards |
+| 6.20 | Startup error | Quit; replace `spindle.sqlite3` in the data folder with a text file; start a **release** build | Message box "Spindle couldn't start" with the reason and path; exit; restore the file afterwards |
 | 6.21 | Visual | Look at sidebar, panes, dialogs, review view in both themes and at ~1000×600 | Consistent spacing; readable dots/badges; headers wrap instead of clipping; empty states everywhere |
 
 ### 8a. Reviewing changes
@@ -227,7 +227,7 @@ covered by it. They are covered only by unit tests until the Windows checklist r
 | Codex CLI | `codex-cli 0.159.2` (npm `.cmd` shim at `C:\nvm4w\nodejs\codex.cmd`) |
 | Claude Code | not installed on the test machine (not needed in Phase 1) |
 
-Source lives in WSL. `scripts/win.sh` mirrors it to `%USERPROFILE%\dev\agent-organizer` and
+Source lives in WSL. `scripts/win.sh` mirrors it to `%USERPROFILE%\dev\spindle` and
 runs Windows commands there (decisions D12).
 
 ## Automated checks
@@ -270,7 +270,7 @@ processes under ConPTY:
   test binary as a child "host" (`host_role`), reads the PIDs it prints, kills it with
   `TerminateProcess`, and asserts every recorded PID is gone within 10 s (via `sysinfo`).
 - **Manual, real app:** `scripts/check-orphans.ps1`. Run `snapshot` while sessions are running.
-  It records every descendant of `agent-organizer.exe` except WebView2, with creation times to
+  It records every descendant of `spindle.exe` except WebView2, with creation times to
   guard against PID reuse. Then stop a session, quit, or End task, and run `check`. It prints `OK`
   or lists survivors.
 
@@ -293,7 +293,7 @@ window yet.
 | 5 | In PowerShell: `1..100000 \| % { "line $_" }`; meanwhile type in another session and switch | UI stays responsive; other session responds | ☐ |
 | 6a | In cmd: `start /b ping -t 127.0.0.1`, `snapshot`, Stop the session, `check` | `OK` | ☐ |
 | 6b | With sessions running: `snapshot`, close the window → confirm dialog lists them → Stop all and quit, `check` | Dialog shown; `OK` | ☐ |
-| 6c | With sessions running: `snapshot`, Task Manager → Details → End task on `agent-organizer.exe`, `check` | `OK` | ☐ |
+| 6c | With sessions running: `snapshot`, Task Manager → Details → End task on `spindle.exe`, `check` | `OK` | ☐ |
 | 7 | Start executable `nope-not-real` | Clear "not found on PATH" message under the form; no blank terminal | ☐ |
 | 7b | Start with a working directory that doesn't exist | Clear "does not exist" message | ☐ |
 
@@ -329,7 +329,7 @@ not implied by CLI startup.
 
 Windows commands ran through `scripts/win.sh`. One verification pass unexpectedly selected zero
 smoke tests: rsync had preserved source timestamps older than the preceding in-progress compile.
-Ran `cargo clean -p agent-organizer`, then reran formatting, clippy, all tests, and the explicit smoke
+Ran `cargo clean -p spindle`, then reran formatting, clippy, all tests, and the explicit smoke
 test. The clean run listed the new test and actually executed it (1 passed); the zero-test run is
 not counted as verification.
 
@@ -419,7 +419,7 @@ New tests by area:
 ### Actual Windows app check (restart, missing folder, UI)
 
 An ad hoc driver (not in the repo) ran the real debug build (`cargo build` + Windows Vite) with
-`AGENT_ORGANIZER_DATA_DIR` pointing at a throwaway folder and a local WebView2 debug port. It
+`SPINDLE_DATA_DIR` pointing at a throwaway folder and a local WebView2 debug port. It
 drove the real Svelte dialogs, context menus and xterm input through CDP:
 
 1. **Setup run:** set provider path + terminal font (Consolas 15) in Settings. A relative root
@@ -579,7 +579,7 @@ New coverage:
 
 ### Actual Windows app run
 
-Debug build, Windows Vite server, throwaway `AGENT_ORGANIZER_DATA_DIR`, WebView2 debug port and an
+Debug build, Windows Vite server, throwaway `SPINDLE_DATA_DIR`, WebView2 debug port and an
 ad hoc CDP driver (outside the repository; it clicked sidebar rows and buttons and sent terminal
 input through `write_input`). Artifacts and screenshots are in
 `C:\Users\cpamp\AppData\Local\Temp\ao-phase5\ui`. The app window was not in the foreground for most
@@ -696,9 +696,9 @@ also passed. Existing Windows user data was inspected read-only and left unchang
   full crate's C dependencies don't cross-compile here).
 
 ### Manual checklist (not yet run)
-Use a throwaway `AGENT_ORGANIZER_DATA_DIR`, a project with two Git repos, and record CLI versions.
+Use a throwaway `SPINDLE_DATA_DIR`, a project with two Git repos, and record CLI versions.
 1. Claude Code agent: Edit agent → Organizer MCP on → status "On from the next launch" → start.
-   Status "Active"; `/mcp` lists `agent_organizer`. Ask it to call `get_context`.
+   Status "Active"; `/mcp` lists `spindle`. Ask it to call `get_context`.
 2. Ask it to create a feature over both repos, start a Codex agent in the feature folder with a
    prompt, wait for idle, read its output, send a follow-up, then stop it. The sidebar shows each
    step live.

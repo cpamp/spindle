@@ -399,7 +399,7 @@ mod cli_tests {
     fn claude_hooks_come_from_a_session_settings_file() {
         let dir = std::env::temp_dir().join(format!("ao hooks {}", uuid::Uuid::new_v4()));
         let hooks = HookCommand {
-            program: PathBuf::from(r"C:\Program Files\Agent Organizer\agent-organizer.exe"),
+            program: PathBuf::from(r"C:\Program Files\Spindle\spindle.exe"),
             config_dir: dir.clone(),
         };
         let setup = claude::ClaudeCode.attention_setup(&hooks);
@@ -415,7 +415,7 @@ mod cli_tests {
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         let expected = serde_json::json!([{ "hooks": [{
             "type": "command",
-            "command": r"C:\Program Files\Agent Organizer\agent-organizer.exe",
+            "command": r"C:\Program Files\Spindle\spindle.exe",
             "args": ["attention-hook", "claude"],
             "timeout": 10,
         }]}]);
@@ -433,7 +433,7 @@ mod cli_tests {
     #[test]
     fn codex_notify_is_a_per_session_config_override() {
         let hooks = HookCommand {
-            program: PathBuf::from(r"C:\Program Files\Agent Organizer\agent-organizer.exe"),
+            program: PathBuf::from(r"C:\Program Files\Spindle\spindle.exe"),
             config_dir: std::env::temp_dir(),
         };
         let setup = codex::Codex.attention_setup(&hooks);
@@ -441,14 +441,14 @@ mod cli_tests {
             setup.args,
             vec![
                 "-c",
-                r"notify=['C:\Program Files\Agent Organizer\agent-organizer.exe','attention-hook','codex']",
+                r"notify=['C:\Program Files\Spindle\spindle.exe','attention-hook','codex']",
                 "-c",
-                "hooks.SessionStart=[{hooks=[{type='command',command='agent-organizer.exe attention-hook codex-session',timeout=10}]}]"
+                "hooks.SessionStart=[{hooks=[{type='command',command='spindle.exe attention-hook codex-session',timeout=10}]}]"
             ]
         );
         assert!(setup.env.is_empty());
         let quoted = HookCommand {
-            program: PathBuf::from(r"C:\Users\O'Brien\agent-organizer.exe"),
+            program: PathBuf::from(r"C:\Users\O'Brien\spindle.exe"),
             config_dir: std::env::temp_dir(),
         };
         assert_eq!(
@@ -529,7 +529,7 @@ mod cli_tests {
         use crate::organizer::{ENDPOINT_VAR, EXPANDED_TOKEN_VAR, SERVER_NAME, TOKEN_VAR};
         let dir = std::env::temp_dir().join(format!("ao mcp {}", uuid::Uuid::new_v4()));
         let launch = OrganizerLaunch {
-            program: PathBuf::from(r"C:\Program Files\Agent Organizer\agent-organizer.exe"),
+            program: PathBuf::from(r"C:\Program Files\Spindle\spindle.exe"),
             config_dir: dir.clone(),
         };
         let claude = claude::ClaudeCode.organizer_setup(&launch).unwrap();
@@ -559,7 +559,7 @@ mod cli_tests {
             vec![
                 "-c".to_string(),
                 format!(
-                    r"mcp_servers.{SERVER_NAME}.command='C:\Program Files\Agent Organizer\agent-organizer.exe'"
+                    r"mcp_servers.{SERVER_NAME}.command='C:\Program Files\Spindle\spindle.exe'"
                 ),
                 "-c".into(),
                 format!("mcp_servers.{SERVER_NAME}.args=['organizer-mcp']"),
@@ -571,7 +571,7 @@ mod cli_tests {
         );
         assert!(codex.args.iter().all(|a| !a.contains('"')));
         let quoted = OrganizerLaunch {
-            program: PathBuf::from(r"C:\Users\O'Brien\agent-organizer.exe"),
+            program: PathBuf::from(r"C:\Users\O'Brien\spindle.exe"),
             config_dir: std::env::temp_dir(),
         };
         assert_eq!(codex::Codex.organizer_setup(&quoted), None);

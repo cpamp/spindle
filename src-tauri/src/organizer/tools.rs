@@ -36,7 +36,7 @@ pub const ALL: [&str; 12] = [
 ];
 
 /// Shown to the model at `initialize`.
-pub const INSTRUCTIONS: &str = "Agent Organizer coordinates coding agents in your project: \
+pub const INSTRUCTIONS: &str = "Spindle coordinates coding agents in your project: \
 create features and Git worktree workspaces, start other agents in a workspace with a prompt, \
 wait for them, get their results, send follow-up prompts, and stop them. Call get_context first, \
 then list_tree for IDs. Typical loop: start_agent → wait_for_agent (returns the final message) → \
@@ -82,7 +82,7 @@ pub fn definitions() -> Value {
     Value::Array(vec![
         tool(
             GET_CONTEXT,
-            "Who you are in Agent Organizer: your agent, workspace and project (your scope), the providers start_agent accepts, and the limits that apply.",
+            "Who you are in Spindle: your agent, workspace and project (your scope), the providers start_agent accepts, and the limits that apply.",
             json!({}),
             &[],
         ),

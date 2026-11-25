@@ -5,15 +5,15 @@
 //! it). Unix-only: the stand-ins are shell scripts.
 #![cfg(unix)]
 
-use agent_organizer_lib::agents::configuration::{AgentUpdate, NewAgent, StartMode};
-use agent_organizer_lib::agents::hierarchy::NewRepo;
-use agent_organizer_lib::agents::providers::ProviderRegistry;
-use agent_organizer_lib::agents::{SessionEvents, SessionManager};
-use agent_organizer_lib::domain::{AppSettings, ProviderId, ProviderSettings, SessionInfo};
-use agent_organizer_lib::organizer::protocol::{self, Call, Reply};
-use agent_organizer_lib::organizer::text;
-use agent_organizer_lib::storage::Store;
 use serde_json::json;
+use spindle_lib::agents::configuration::{AgentUpdate, NewAgent, StartMode};
+use spindle_lib::agents::hierarchy::NewRepo;
+use spindle_lib::agents::providers::ProviderRegistry;
+use spindle_lib::agents::{SessionEvents, SessionManager};
+use spindle_lib::domain::{AppSettings, ProviderId, ProviderSettings, SessionInfo};
+use spindle_lib::organizer::protocol::{self, Call, Reply};
+use spindle_lib::organizer::text;
+use spindle_lib::storage::Store;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ fn stand_in(path: &Path, out: &Path) {
     let script = format!(
         "#!/bin/sh\nprev=; last=\nfor a; do prev=$last; last=$a; done\n\
          printf '%s' \"$last\" > '{out}.prompt'\nprintf '%s' \"$prev\" > '{out}.before'\n\
-         printf 'token=[%s]\\n' \"${{AGENT_ORGANIZER_MCP_TOKEN-none}}\"\nexec sh -i\n",
+         printf 'token=[%s]\\n' \"${{SPINDLE_MCP_TOKEN-none}}\"\nexec sh -i\n",
         out = out.display()
     );
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -71,7 +71,7 @@ fn multi_line_prompts_reach_every_provider_intact() {
 
     let store = Store::open(&dir.join("db.sqlite3")).unwrap();
     let manager = SessionManager::new(ProviderRegistry::builtin(), store, Box::new(NoEvents));
-    let exe = PathBuf::from(env!("CARGO_BIN_EXE_agent-organizer"));
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_spindle"));
     manager
         .enable_organizer(exe, dir.join("organizer"))
         .unwrap();

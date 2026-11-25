@@ -33,7 +33,7 @@
         const workspaces = tree.workspaces.filter((w) => w.repoId === t.repo.id).map((w) => w.id);
         return {
           name: t.repo.name,
-          detail: `Removes the repo, ${plural(workspaces.length, "workspace")} and ${plural(agentsIn(workspaces).length, "agent")} from Agent Organizer, including its workspaces in features.`,
+          detail: `Removes the repo, ${plural(workspaces.length, "workspace")} and ${plural(agentsIn(workspaces).length, "agent")} from Spindle, including its workspaces in features.`,
         };
       }
       case "feature": {
@@ -46,7 +46,7 @@
       case "workspace":
         return {
           name: t.workspace.name,
-          detail: `Removes the workspace and its ${plural(agentsIn([t.workspace.id]).length, "agent")} from Agent Organizer. The folder ${t.workspace.path} stays.`,
+          detail: `Removes the workspace and its ${plural(agentsIn([t.workspace.id]).length, "agent")} from Spindle. The folder ${t.workspace.path} stays.`,
         };
       case "agent":
         return { name: t.agent.name, detail: "Removes the agent's configuration and terminal history." };

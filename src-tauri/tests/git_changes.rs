@@ -1,12 +1,12 @@
 //! Reading a workspace's changes from real repositories, through the session manager like the app
 //! does. Setup uses the same argument-array process boundary as production.
-use agent_organizer_lib::agents::hierarchy::{NewRepo, NewWorkspace};
-use agent_organizer_lib::agents::worktrees::NewWorktree;
-use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
-use agent_organizer_lib::domain::{SessionInfo, Workspace, WorkspaceKind};
-use agent_organizer_lib::git::Git;
-use agent_organizer_lib::git::changes::{FileChange, FileSides, Hunk, Staged, WorkspaceChanges};
-use agent_organizer_lib::storage::Store;
+use spindle_lib::agents::hierarchy::{NewRepo, NewWorkspace};
+use spindle_lib::agents::worktrees::NewWorktree;
+use spindle_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
+use spindle_lib::domain::{SessionInfo, Workspace, WorkspaceKind};
+use spindle_lib::git::Git;
+use spindle_lib::git::changes::{FileChange, FileSides, Hunk, Staged, WorkspaceChanges};
+use spindle_lib::storage::Store;
 use std::path::{Path, PathBuf};
 
 struct NoEvents;

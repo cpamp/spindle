@@ -428,7 +428,7 @@ mod imp {
 
     pub fn bind() -> io::Result<(String, First, Cleanup)> {
         let unique = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
-        let name = format!(r"\\.\pipe\agent-organizer-rpc-{unique}");
+        let name = format!(r"\\.\pipe\spindle-rpc-{unique}");
         let sd = descriptor()?;
         let first = create(&name, true, &sd)?;
         Ok((name, First(first, sd), Cleanup))

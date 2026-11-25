@@ -3,24 +3,24 @@
 //! test is Unix-only; the transport's own tests (`platform::rpc`) run on every OS.
 #![cfg(unix)]
 
-use agent_organizer_lib::agents::configuration::{AgentUpdate, NewAgent, StartMode};
-use agent_organizer_lib::agents::hierarchy::{NewProject, NewRepo};
-use agent_organizer_lib::agents::providers::{
+use serde_json::{Value, json};
+use spindle_lib::agents::configuration::{AgentUpdate, NewAgent, StartMode};
+use spindle_lib::agents::hierarchy::{NewProject, NewRepo};
+use spindle_lib::agents::providers::{
     LaunchRequest, LaunchSpec, OrganizerLaunch, OrganizerSetup, Provider, ProviderError,
     ProviderRegistry,
 };
-use agent_organizer_lib::agents::{SessionEvents, SessionManager};
-use agent_organizer_lib::domain::{
+use spindle_lib::agents::{SessionEvents, SessionManager};
+use spindle_lib::domain::{
     Agent, AppSettings, AttentionReason, OrganizerState, ProviderId, SessionId, SessionInfo,
     SessionStatus, Workspace,
 };
-use agent_organizer_lib::notifications::events::HookEvent;
-use agent_organizer_lib::notifications::hook;
-use agent_organizer_lib::organizer::protocol::{self, Call, Reply, UNAUTHORIZED};
-use agent_organizer_lib::organizer::{TOKEN_VAR, text};
-use agent_organizer_lib::platform::ipc;
-use agent_organizer_lib::storage::Store;
-use serde_json::{Value, json};
+use spindle_lib::notifications::events::HookEvent;
+use spindle_lib::notifications::hook;
+use spindle_lib::organizer::protocol::{self, Call, Reply, UNAUTHORIZED};
+use spindle_lib::organizer::{TOKEN_VAR, text};
+use spindle_lib::platform::ipc;
+use spindle_lib::storage::Store;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -32,7 +32,8 @@ const CANARY: &str = "canary-token-from-the-app-environment";
 /// Prints its prompt and whether it got a token, then becomes an interactive shell.
 struct FakeCli(ProviderId);
 
-const SCRIPT: &str = r#"printf 'started prompt=[%s] token=[%s]\n' "$1" "${AGENT_ORGANIZER_MCP_TOKEN-none}"; exec sh -i"#;
+const SCRIPT: &str =
+    r#"printf 'started prompt=[%s] token=[%s]\n' "$1" "${SPINDLE_MCP_TOKEN-none}"; exec sh -i"#;
 
 impl Provider for FakeCli {
     fn id(&self) -> ProviderId {
@@ -80,13 +81,13 @@ impl Env {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("ao organizer {}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let store = Store::open(&dir.join("agent-organizer.sqlite3")).unwrap();
+        let store = Store::open(&dir.join("spindle.sqlite3")).unwrap();
         let registry = ProviderRegistry::builtin_with(vec![
             Box::new(FakeCli(ProviderId::ClaudeCode)),
             Box::new(FakeCli(ProviderId::Codex)),
         ]);
         let manager = SessionManager::new(registry, store, Box::new(NoEvents));
-        let bin = PathBuf::from(env!("CARGO_BIN_EXE_agent-organizer"));
+        let bin = PathBuf::from(env!("CARGO_BIN_EXE_spindle"));
         manager
             .enable_attention_hooks(bin.clone(), dir.join("attention"))
             .unwrap();
@@ -356,7 +357,7 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
             name: saved.name.clone(),
             executable: None,
             extra_args: vec![],
-            env_overrides: BTreeMap::from([("agent_organizer_mcp_token".into(), "x".into())]),
+            env_overrides: BTreeMap::from([("spindle_mcp_token".into(), "x".into())]),
             last_provider_session_id: None,
             notifications_enabled: true,
             organizer_mcp_enabled: true,
@@ -723,7 +724,7 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
     .unwrap();
     let command = format!(
         "'{}' organizer-mcp < '{}' > '{}'; echo bridge-done-$((1+1))\r",
-        env!("CARGO_BIN_EXE_agent-organizer"),
+        env!("CARGO_BIN_EXE_spindle"),
         requests.display(),
         responses.display()
     );
@@ -737,10 +738,7 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
     assert_eq!(responses.len(), 3, "{responses:?}");
-    assert_eq!(
-        responses[0]["result"]["serverInfo"]["name"],
-        "agent_organizer"
-    );
+    assert_eq!(responses[0]["result"]["serverInfo"]["name"], "spindle");
     assert_eq!(
         responses[1]["result"]["tools"].as_array().unwrap().len(),
         12
@@ -774,7 +772,7 @@ fn an_enabled_agent_coordinates_others_within_its_project() {
     assert_eq!(env.err(&fresh, "get_context", json!({})), UNAUTHORIZED);
 
     // Neither token was ever saved.
-    for file in ["agent-organizer.sqlite3", "agent-organizer.sqlite3-wal"] {
+    for file in ["spindle.sqlite3", "spindle.sqlite3-wal"] {
         if let Ok(bytes) = std::fs::read(env.dir.join(file)) {
             let bytes = String::from_utf8_lossy(&bytes);
             assert!(!bytes.contains(&token) && !bytes.contains(&fresh), "{file}");

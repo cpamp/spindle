@@ -1,17 +1,17 @@
 //! Saved configuration + running sessions, end to end: a real SQLite file (reopened to simulate
 //! an app restart) and real processes under ConPTY / a Unix PTY.
 
-use agent_organizer_lib::agents::configuration::{AgentUpdate, NewAgent, StartMode};
-use agent_organizer_lib::agents::hierarchy::{
+use spindle_lib::agents::configuration::{AgentUpdate, NewAgent, StartMode};
+use spindle_lib::agents::hierarchy::{
     NewFeature, NewProject, NewRepo, NewWorkspace, RepoUpdate, WorkspaceUpdate,
 };
-use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
-use agent_organizer_lib::domain::{
+use spindle_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
+use spindle_lib::domain::{
     Agent, AppSettings, AppearanceSettings, Feature, NotificationSettings, ProviderId,
     ProviderSettings, SessionInfo, SessionStatus, TerminalSettings, Theme, Workspace,
     WorkspaceKind,
 };
-use agent_organizer_lib::storage::Store;
+use spindle_lib::storage::Store;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -31,7 +31,7 @@ impl Env {
     }
     /// Opens the app's state from disk, like a fresh app start.
     fn start_app(&self) -> SessionManager {
-        let store = Store::open(&self.0.join("agent-organizer.sqlite3")).unwrap();
+        let store = Store::open(&self.0.join("spindle.sqlite3")).unwrap();
         SessionManager::new(ProviderRegistry::builtin(), store, Box::new(NoEvents))
     }
     /// A path in the test folder that doesn't exist yet.

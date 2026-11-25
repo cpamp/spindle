@@ -231,7 +231,7 @@ the bundle. Clearing site data loses the key, so the browser must be paired agai
   encoding is rejected.
 - **Signed message:** a concatenation of length-prefixed fields (`u32` big-endian length,
   then the bytes). Purposes can't be confused with each other or with WebAuthn data:
-  1. the domain tag `agent-organizer/device-sig/v1`;
+  1. the domain tag `spindle/device-sig/v1`;
   2. the purpose: `pair-claim`, `pair-status`, `pair-register` or `login`;
   3. `publicOrigin`;
   4. the server nonce;

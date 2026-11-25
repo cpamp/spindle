@@ -1,13 +1,13 @@
 # Manual orphan check for the running app (docs/testing.md, Phase 1 item 6).
 #
-#   .\scripts\check-orphans.ps1 snapshot   # record every descendant of agent-organizer.exe
+#   .\scripts\check-orphans.ps1 snapshot   # record every descendant of spindle.exe
 #   (stop a session / quit the app / End task in Task Manager)
 #   .\scripts\check-orphans.ps1 check      # report which recorded processes are still alive
 #
 # Excludes WebView2 processes (msedgewebview2.exe), which belong to the window, not to sessions.
 param([Parameter(Mandatory)][ValidateSet("snapshot", "check")][string]$Mode)
 
-$state = Join-Path $env:TEMP "agent-organizer-orphans.json"
+$state = Join-Path $env:TEMP "spindle-orphans.json"
 
 function Get-Descendants([int]$RootId, $All) {
     $children = $All | Where-Object { $_.ParentProcessId -eq $RootId }
@@ -19,8 +19,8 @@ function Get-Descendants([int]$RootId, $All) {
 
 if ($Mode -eq "snapshot") {
     $all = Get-CimInstance Win32_Process
-    $apps = $all | Where-Object { $_.Name -eq "agent-organizer.exe" }
-    if (-not $apps) { throw "agent-organizer.exe is not running" }
+    $apps = $all | Where-Object { $_.Name -eq "spindle.exe" }
+    if (-not $apps) { throw "spindle.exe is not running" }
     $tree = foreach ($app in $apps) { Get-Descendants $app.ProcessId $all }
     $tree = $tree | Where-Object { $_.Name -ne "msedgewebview2.exe" } |
         Select-Object ProcessId, Name, @{ n = "Created"; e = { $_.CreationDate.ToString("o") } }

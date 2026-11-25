@@ -1,14 +1,12 @@
 //! Real repositories, filesystem changes, SQLite and PTY sessions. Git setup uses the same
 //! argument-array process boundary as production. No network, credentials or provider accounts.
-use agent_organizer_lib::agents::configuration::{NewAgent, StartMode};
-use agent_organizer_lib::agents::hierarchy::{NewFeature, NewProject, NewRepo, NewWorkspace};
-use agent_organizer_lib::agents::worktrees::{ImportWorktree, NewWorktree, RemoveWorktree};
-use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
-use agent_organizer_lib::domain::{
-    ProviderId, SessionInfo, SessionStatus, Workspace, WorkspaceKind,
-};
-use agent_organizer_lib::git::Git;
-use agent_organizer_lib::storage::Store;
+use spindle_lib::agents::configuration::{NewAgent, StartMode};
+use spindle_lib::agents::hierarchy::{NewFeature, NewProject, NewRepo, NewWorkspace};
+use spindle_lib::agents::worktrees::{ImportWorktree, NewWorktree, RemoveWorktree};
+use spindle_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
+use spindle_lib::domain::{ProviderId, SessionInfo, SessionStatus, Workspace, WorkspaceKind};
+use spindle_lib::git::Git;
+use spindle_lib::storage::Store;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

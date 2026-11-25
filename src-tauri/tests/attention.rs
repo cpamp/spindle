@@ -1,15 +1,15 @@
 //! Attention detection end to end (Spec §7): the real hook helper binary → local IPC → session
 //! manager → session state and notifications, plus the BEL and quiet fallbacks from real PTYs.
 
-use agent_organizer_lib::agents::configuration::{AgentUpdate, NewAgent, StartMode};
-use agent_organizer_lib::agents::hierarchy::NewRepo;
-use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
-use agent_organizer_lib::domain::{
+use spindle_lib::agents::configuration::{AgentUpdate, NewAgent, StartMode};
+use spindle_lib::agents::hierarchy::NewRepo;
+use spindle_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
+use spindle_lib::domain::{
     Activity, Agent, AttentionReason, ProviderId, SessionId, SessionInfo, SessionStatus, Strength,
 };
-use agent_organizer_lib::notifications::Notification;
-use agent_organizer_lib::notifications::hook::{ENDPOINT_VAR, SESSION_VAR};
-use agent_organizer_lib::storage::Store;
+use spindle_lib::notifications::Notification;
+use spindle_lib::notifications::hook::{ENDPOINT_VAR, SESSION_VAR};
+use spindle_lib::storage::Store;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const HELPER: &str = env!("CARGO_BIN_EXE_agent-organizer");
+const HELPER: &str = env!("CARGO_BIN_EXE_spindle");
 const CODEX_TURN: &str = r#"{"type":"agent-turn-complete","thread-id":"t","turn-id":"u","cwd":"/w","client":"codex-tui","input-messages":["hi"],"last-assistant-message":"done"}"#;
 const CLAUDE_PERMISSION: &str = r#"{"session_id":"s","hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash","title":"Permission needed"}"#;
 const CLAUDE_STOP: &str = r#"{"session_id":"s","hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"done"}"#;
@@ -54,7 +54,7 @@ impl Env {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("ao attention {}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
-        let store = Store::open(&dir.join("agent-organizer.sqlite3")).unwrap();
+        let store = Store::open(&dir.join("spindle.sqlite3")).unwrap();
         let recorder = Arc::new(Recorder::default());
         let manager = SessionManager::new(
             ProviderRegistry::builtin(),
@@ -364,7 +364,7 @@ fn unknown_stopped_and_malformed_events_are_ignored() {
 
     env.manager.stop(id).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while env.session(id).status == agent_organizer_lib::domain::SessionStatus::Stopping {
+    while env.session(id).status == spindle_lib::domain::SessionStatus::Stopping {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -610,7 +610,7 @@ fn conversation_changes_persist_and_resume_the_latest_id_for_both_providers() {
                 assert!(Instant::now() < deadline, "conversation ID never updated");
                 std::thread::sleep(Duration::from_millis(20));
             }
-            let store = Store::open(&env.dir.join("agent-organizer.sqlite3")).unwrap();
+            let store = Store::open(&env.dir.join("spindle.sqlite3")).unwrap();
             assert_eq!(
                 store
                     .agent(&agent.id)
@@ -681,8 +681,7 @@ fn conversation_changes_persist_and_resume_the_latest_id_for_both_providers() {
         wait_id(&cleared);
         env.manager.stop(session.id).unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
-        while env.session(session.id).status == agent_organizer_lib::domain::SessionStatus::Stopping
-        {
+        while env.session(session.id).status == spindle_lib::domain::SessionStatus::Stopping {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(20));
         }

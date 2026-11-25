@@ -41,7 +41,7 @@ pub struct HookEvent {
 
 /// Longer final messages are cut (at a character boundary) and marked.
 pub const LAST_MESSAGE_MAX: usize = 256 * 1024;
-pub const TRUNCATED_MARK: &str = "\n[… truncated by Agent Organizer]";
+pub const TRUNCATED_MARK: &str = "\n[… truncated by Spindle]";
 
 fn last_message(value: Option<&str>) -> Option<String> {
     let text = value?;

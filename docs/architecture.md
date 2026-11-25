@@ -145,7 +145,7 @@ SessionManager
 ```
 
 - **Store.** One `rusqlite` connection behind a mutex. The file lives in the app data folder,
-  or under `AGENT_ORGANIZER_DATA_DIR`. Migrations are numbered SQL files, applied in a transaction
+  or under `SPINDLE_DATA_DIR`. Migrations are numbered SQL files, applied in a transaction
   with their `user_version` bump. A newer schema is refused. The schema holds configuration only:
   no PID, status, terminal size or session handle. Foreign keys cascade project → features,
   workspaces → agents. A feature delete sets `workspaces.feature_id` to NULL.
@@ -203,7 +203,7 @@ checks live sessions before pruning. Saved workspaces/agents remain visible as m
 
 ```
 Claude hook (Notification, Stop) ──┐
-Codex notify (turn complete) ──────┴─→ agent-organizer.exe attention-hook ──→ named pipe ──┐
+Codex notify (turn complete) ──────┴─→ spindle.exe attention-hook ──→ named pipe ──┐
 PTY output → BEL detector, unfocused byte count; 1 s ticker → quiet ───────────────────────┤
                                                                                            ▼
                                           SessionManager: per-session Tracker + focus + settings
@@ -213,8 +213,8 @@ PTY output → BEL detector, unfocused byte count; 1 s ticker → quiet ──�
 ```
 
 - **Setup.** At startup `lib.rs` calls `SessionManager::enable_attention_hooks(current_exe, <data>/attention)`.
-  This starts the IPC listener. Each agent session then gets `AGENT_ORGANIZER_ENDPOINT` and
-  `AGENT_ORGANIZER_SESSION` in its environment, plus the provider's `attention_setup` arguments
+  This starts the IPC listener. Each agent session then gets `SPINDLE_ENDPOINT` and
+  `SPINDLE_SESSION` in its environment, plus the provider's `attention_setup` arguments
   prepended: Claude `--settings <data>/attention/claude-hooks.json`; Codex
   `-c notify=['<exe>','attention-hook','codex']`. Nothing outside the app's data folder is written
   (decisions D35–D36).
@@ -399,7 +399,7 @@ Agent CLI ── MCP stdio ──> <app exe> organizer-mcp            (bridge.rs
   enabled (`SessionManager::enable_organizer` at startup) and a provider `organizer_setup`, the
   registry issues a token for (agent, session); the provider's arguments are prepended and the
   endpoint and token are added to the child's environment. Every launch first drops all
-  `AGENT_ORGANIZER_MCP_*` variables. `SessionInfo.organizer` reports `active`, `unsupported` or
+  `SPINDLE_MCP_*` variables. `SessionInfo.organizer` reports `active`, `unsupported` or
   `unavailable`; a toggle-off while running revokes the agent's tokens and shows `revoked`.
 - **Revocation.** `stop`, `close`, the exit callback, a failed spawn, `remove_agent` and `shutdown`
   remove grants. Nothing is persisted, so an app restart invalidates every token.

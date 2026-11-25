@@ -4,12 +4,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use agent_organizer_lib::agents::providers::{LaunchRequest, ProviderRegistry};
-use agent_organizer_lib::agents::{CreateSession, SessionEvents, SessionManager};
-use agent_organizer_lib::domain::{ProviderId, SessionId, SessionInfo, SessionStatus};
-use agent_organizer_lib::storage::Store;
-use agent_organizer_lib::terminal::frame;
-use agent_organizer_lib::terminal::{OutputSink, TermSize};
+use spindle_lib::agents::providers::{LaunchRequest, ProviderRegistry};
+use spindle_lib::agents::{CreateSession, SessionEvents, SessionManager};
+use spindle_lib::domain::{ProviderId, SessionId, SessionInfo, SessionStatus};
+use spindle_lib::storage::Store;
+use spindle_lib::terminal::frame;
+use spindle_lib::terminal::{OutputSink, TermSize};
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -718,8 +718,8 @@ mod windows {
 #[test]
 #[ignore = "requires installed Claude Code and Codex; run explicitly on Windows"]
 fn phase2_installed_providers_share_directory() {
-    use agent_organizer_lib::agents::configuration::{NewAgent, StartMode};
-    use agent_organizer_lib::agents::hierarchy::NewRepo;
+    use spindle_lib::agents::configuration::{NewAgent, StartMode};
+    use spindle_lib::agents::hierarchy::NewRepo;
     let manager = manager();
     let cwd = std::env::temp_dir().join(format!("ao-phase2-providers-{}", std::process::id()));
     std::fs::create_dir_all(&cwd).unwrap();

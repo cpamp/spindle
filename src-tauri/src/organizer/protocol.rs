@@ -49,7 +49,7 @@ impl Reply {
 }
 
 pub const UNAUTHORIZED: &str = "Organizer MCP access for this session is off or was revoked. \
-     Organizer MCP is enabled per agent in the Agent Organizer app and applies from the next launch.";
+     Organizer MCP is enabled per agent in the Spindle app and applies from the next launch.";
 
 /// Serves one connection: authenticate, read one call, dispatch, reply.
 pub fn serve(conn: &mut Conn, registry: &Registry, dispatch: impl FnOnce(Caller, Call) -> Reply) {

@@ -11,7 +11,7 @@ sending a prompt on the user's Claude/Codex account.
 - **SQLite persistence** (`storage/`): `rusqlite` with bundled SQLite and versioned SQL migrations.
   Each migration is transactional, and a newer schema is refused. Tables: projects, features,
   workspaces, agents, settings. The database lives in the app data folder (overridable with
-  `AGENT_ORGANIZER_DATA_DIR`).
+  `SPINDLE_DATA_DIR`).
 - **Config vs. runtime:** `SessionManager` owns the store (saved configuration) and the in-memory
   session map. Nothing runtime is stored. A lifecycle lock keeps "nothing is running" checks and
   their writes atomic with respect to starts.

@@ -1,4 +1,4 @@
-//! `agent-organizer attention-hook <claude|codex> [payload]`: run by a provider hook inside a
+//! `spindle attention-hook <claude|codex> [payload]`: run by a provider hook inside a
 //! session, forwards the event to the app over local IPC (decisions D35). It never fails the
 //! provider: it always exits 0 and prints nothing.
 
@@ -11,8 +11,8 @@ use crate::platform::ipc;
 
 pub const SUBCOMMAND: &str = "attention-hook";
 /// Set on every session: where the app listens, and which session this is.
-pub const ENDPOINT_VAR: &str = "AGENT_ORGANIZER_ENDPOINT";
-pub const SESSION_VAR: &str = "AGENT_ORGANIZER_SESSION";
+pub const ENDPOINT_VAR: &str = "SPINDLE_ENDPOINT";
+pub const SESSION_VAR: &str = "SPINDLE_SESSION";
 /// Claude Code's stdin payload includes the last assistant message; cap what we read.
 const STDIN_MAX: u64 = 16 * 1024 * 1024;
 

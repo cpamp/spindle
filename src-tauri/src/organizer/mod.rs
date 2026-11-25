@@ -19,18 +19,18 @@ pub mod tools;
 
 pub use token::{Caller, Registry, Token};
 
-/// The MCP server's name in the CLI's configuration; tools show as `mcp__agent_organizer__…`.
-pub const SERVER_NAME: &str = "agent_organizer";
+/// The MCP server's name in the CLI's configuration; tools show as `mcp__spindle__…`.
+pub const SERVER_NAME: &str = "spindle";
 /// Where the bridge connects, and its credential. Set only on MCP-enabled launches.
-pub const ENDPOINT_VAR: &str = "AGENT_ORGANIZER_MCP_ENDPOINT";
-pub const TOKEN_VAR: &str = "AGENT_ORGANIZER_MCP_TOKEN";
+pub const ENDPOINT_VAR: &str = "SPINDLE_MCP_ENDPOINT";
+pub const TOKEN_VAR: &str = "SPINDLE_MCP_TOKEN";
 /// The same values through Claude Code's `${VAR}` expansion of the server's `env`, in case the
 /// CLI doesn't pass its own environment to MCP servers.
-pub const EXPANDED_ENDPOINT_VAR: &str = "AGENT_ORGANIZER_MCP_ENDPOINT_FROM_CONFIG";
-pub const EXPANDED_TOKEN_VAR: &str = "AGENT_ORGANIZER_MCP_TOKEN_FROM_CONFIG";
+pub const EXPANDED_ENDPOINT_VAR: &str = "SPINDLE_MCP_ENDPOINT_FROM_CONFIG";
+pub const EXPANDED_TOKEN_VAR: &str = "SPINDLE_MCP_TOKEN_FROM_CONFIG";
 /// Every variable above starts with this. Users can't set such variables on agents, and they
 /// are removed from every launch that isn't given them.
-pub const RESERVED_PREFIX: &str = "AGENT_ORGANIZER_MCP_";
+pub const RESERVED_PREFIX: &str = "SPINDLE_MCP_";
 pub const RESERVED_VARS: [&str; 4] = [
     ENDPOINT_VAR,
     TOKEN_VAR,
@@ -71,11 +71,11 @@ mod tests {
         for name in RESERVED_VARS {
             assert!(is_reserved(name));
         }
-        assert!(is_reserved("agent_organizer_mcp_token"));
-        assert!(is_reserved("AGENT_ORGANIZER_MCP_ANYTHING"));
-        assert!(!is_reserved("AGENT_ORGANIZER_ENDPOINT"));
-        assert!(!is_reserved("AGENT_ORGANIZER_MCP"));
+        assert!(is_reserved("spindle_mcp_token"));
+        assert!(is_reserved("SPINDLE_MCP_ANYTHING"));
+        assert!(!is_reserved("SPINDLE_ENDPOINT"));
+        assert!(!is_reserved("SPINDLE_MCP"));
         assert!(!is_reserved("PATH"));
-        assert!(!is_reserved("ÄGENT_ORGANIZER_MCP_X"));
+        assert!(!is_reserved("SPÏNDLE_MCP_X"));
     }
 }

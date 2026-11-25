@@ -18,13 +18,42 @@ use notifications::Notification;
 use storage::Store;
 
 /// Overrides the data folder, e.g. to run a test instance without touching real settings.
-const DATA_DIR_VAR: &str = "AGENT_ORGANIZER_DATA_DIR";
-const DATABASE_FILE: &str = "agent-organizer.sqlite3";
+const DATA_DIR_VAR: &str = "SPINDLE_DATA_DIR";
+const DATABASE_FILE: &str = "spindle.sqlite3";
 /// Holds provider hook configuration files (decisions D36).
 const ATTENTION_DIR: &str = "attention";
 /// Holds provider MCP configuration for Organizer MCP (no credentials).
 const ORGANIZER_DIR: &str = "organizer";
 const MAIN_WINDOW: &str = "main";
+
+/// The app was called "Agent Organizer" before; its data folder and database had these names.
+const LEGACY_IDENTIFIER: &str = "dev.agent-organizer.app";
+const LEGACY_DATABASE_FILE: &str = "agent-organizer.sqlite3";
+
+/// Moves the data folder from before the rename to Spindle, once, if there's no new one yet.
+/// Failure is logged and the app starts with a fresh folder.
+fn migrate_legacy_data_dir(dir: &std::path::Path) {
+    let Some(legacy) = dir.parent().map(|p| p.join(LEGACY_IDENTIFIER)) else {
+        return;
+    };
+    if dir.exists() || !legacy.is_dir() {
+        return;
+    }
+    if let Err(e) = std::fs::rename(&legacy, dir) {
+        tracing::warn!(error = %e, from = %legacy.display(), "moving the old data folder failed");
+        return;
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let old = dir.join(format!("{LEGACY_DATABASE_FILE}{suffix}"));
+        if old.exists() {
+            let new = dir.join(format!("{DATABASE_FILE}{suffix}"));
+            if let Err(e) = std::fs::rename(&old, &new) {
+                tracing::warn!(error = %e, file = %old.display(), "renaming the old database failed");
+            }
+        }
+    }
+    tracing::info!(from = %legacy.display(), to = %dir.display(), "moved the old data folder");
+}
 
 /// Forwards session list changes to the frontend.
 struct TauriEvents(AppHandle);
@@ -110,7 +139,11 @@ pub fn run() {
         .setup(|app| {
             let dir = match std::env::var_os(DATA_DIR_VAR) {
                 Some(dir) => dir.into(),
-                None => app.path().app_data_dir()?,
+                None => {
+                    let dir = app.path().app_data_dir()?;
+                    migrate_legacy_data_dir(&dir);
+                    dir
+                }
             };
             let path = dir.join(DATABASE_FILE);
             tracing::info!(path = %path.display(), "opening settings database");
@@ -217,7 +250,7 @@ pub fn run() {
     let app = match app {
         Ok(app) => app,
         Err(e) => {
-            platform::dialog::show_fatal_error("Agent Organizer couldn't start", &e.to_string());
+            platform::dialog::show_fatal_error("Spindle couldn't start", &e.to_string());
             std::process::exit(1);
         }
     };

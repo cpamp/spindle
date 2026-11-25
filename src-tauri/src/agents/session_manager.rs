@@ -277,7 +277,7 @@ impl SessionManager {
         let server = rpc::Server::start(Arc::new(move |conn: &mut rpc::Conn| {
             organizer::protocol::serve(conn, &served, |caller, call| match weak.upgrade() {
                 Some(manager) => organizer::service::dispatch(&manager, &caller, call),
-                None => organizer::protocol::Reply::error("Agent Organizer is shutting down."),
+                None => organizer::protocol::Reply::error("Spindle is shutting down."),
             });
         }))?;
         tracing::info!("organizer MCP listening");
@@ -298,7 +298,7 @@ impl SessionManager {
     pub(super) fn prompt_dir(&self) -> PathBuf {
         match self.inner.organizer.get() {
             Some(organizer) => organizer.launch.config_dir.join(PROMPT_DIR),
-            None => std::env::temp_dir().join("agent-organizer-prompts"),
+            None => std::env::temp_dir().join("spindle-prompts"),
         }
     }
 

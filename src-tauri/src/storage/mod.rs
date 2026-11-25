@@ -22,7 +22,7 @@ pub enum StorageError {
     #[error("The settings database failed: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error(
-        "The settings database was created by a newer version of Agent Organizer \
+        "The settings database was created by a newer version of Spindle \
          (schema {found}; this version understands up to {supported})."
     )]
     TooNew { found: i64, supported: i64 },

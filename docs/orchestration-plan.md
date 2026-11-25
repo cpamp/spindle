@@ -117,7 +117,7 @@ the token.
 1. Before each MCP-enabled launch, generate a token with ≥256 bits from the OS CSPRNG. Register
    its SHA-256 digest with the agent ID, runtime session ID, and scope. Compare in constant time.
 2. Pass the endpoint and token to the bridge through the launch environment (reserved names such
-   as `AGENT_ORGANIZER_MCP_ENDPOINT` / `AGENT_ORGANIZER_MCP_TOKEN`), or the provider's per-server
+   as `SPINDLE_MCP_ENDPOINT` / `SPINDLE_MCP_TOKEN`), or the provider's per-server
    `env` entry if environment inheritance doesn't work. If a token must be written to a session
    config file, it lives in an app-private directory with `0600` permissions and is deleted when the
    session exits (and swept at startup).

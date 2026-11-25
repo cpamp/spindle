@@ -1,15 +1,13 @@
 //! Stage, unstage, commit and branch actions on real repositories, through the session manager like
 //! the app does. Setup uses the same argument-array process boundary as production.
-use agent_organizer_lib::agents::configuration::{NewAgent, StartMode};
-use agent_organizer_lib::agents::hierarchy::{NewRepo, NewWorkspace};
-use agent_organizer_lib::agents::worktrees::{GuardedAction, NewWorktree};
-use agent_organizer_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
-use agent_organizer_lib::domain::{
-    ProviderId, SessionInfo, SessionStatus, Workspace, WorkspaceKind,
-};
-use agent_organizer_lib::git::Git;
-use agent_organizer_lib::git::changes::{Staged, WorkspaceChanges};
-use agent_organizer_lib::storage::Store;
+use spindle_lib::agents::configuration::{NewAgent, StartMode};
+use spindle_lib::agents::hierarchy::{NewRepo, NewWorkspace};
+use spindle_lib::agents::worktrees::{GuardedAction, NewWorktree};
+use spindle_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
+use spindle_lib::domain::{ProviderId, SessionInfo, SessionStatus, Workspace, WorkspaceKind};
+use spindle_lib::git::Git;
+use spindle_lib::git::changes::{Staged, WorkspaceChanges};
+use spindle_lib::storage::Store;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -643,7 +641,7 @@ fn branch_choices_say_where_a_branch_is_checked_out() {
 }
 
 fn git_same(a: &str, b: &Path) -> bool {
-    agent_organizer_lib::git::same_path(a, &b.to_string_lossy())
+    spindle_lib::git::same_path(a, &b.to_string_lossy())
 }
 
 #[test]
@@ -654,7 +652,7 @@ fn a_second_action_is_refused_while_a_slow_hook_runs_then_allowed() {
     let commit = env.with_slow_commit(|| {
         let busy = "Another Git action is running here.";
         let refused = |result: Result<(), String>| assert_eq!(result.unwrap_err(), busy);
-        let text = |e: agent_organizer_lib::agents::SessionError| e.to_string();
+        let text = |e: spindle_lib::agents::SessionError| e.to_string();
         let m = &env.manager;
         let w = &env.workspace;
         refused(m.commit(w, "second".into()).map(drop).map_err(text));
@@ -774,7 +772,7 @@ fn removing_a_worktree_is_refused_while_a_git_action_runs_in_it() {
         assert!(error.contains("A Git action is running"), "{error}");
         let error = env
             .manager
-            .remove_worktree(agent_organizer_lib::agents::worktrees::RemoveWorktree {
+            .remove_worktree(spindle_lib::agents::worktrees::RemoveWorktree {
                 preview,
                 confirm_changes: true,
                 delete_branch: false,

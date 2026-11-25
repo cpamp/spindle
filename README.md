@@ -1,4 +1,4 @@
-# Agent Organizer
+# Spindle
 
 A Windows-first desktop app for running AI coding-agent CLIs in embedded terminals.
 Organize agents by project, feature, and workspace; use Git worktrees, review diffs,
@@ -43,7 +43,7 @@ for installer links and setup details. Open a new PowerShell window after instal
 tools so it picks up the updated `PATH`.
 
 Keep the Windows build checkout on a local Windows drive, such as
-`C:\dev\agent-organizer`. Running Windows npm from `\\wsl.localhost\...` or
+`C:\dev\spindle`. Running Windows npm from `\\wsl.localhost\...` or
 `\\wsl$\...` fails because npm's `cmd.exe` subprocess cannot use a UNC path as
 its working directory. If your source lives in WSL, use the
 [WSL helper](#optional-windows-development-from-wsl) below. Install dependencies
@@ -146,7 +146,7 @@ The configuration enables all bundle targets for the host OS. Windows outputs ar
 
 | Output | Location |
 | --- | --- |
-| Application executable | `src-tauri/target/release/agent-organizer.exe` |
+| Application executable | `src-tauri/target/release/spindle.exe` |
 | NSIS setup installer | `src-tauri/target/release/bundle/nsis/*-setup.exe` |
 | MSI installer | `src-tauri/target/release/bundle/msi/*.msi` |
 
@@ -160,7 +160,7 @@ To build and run a release executable without creating installers:
 
 ```powershell
 npm run tauri -- build --no-bundle
-.\src-tauri\target\release\agent-organizer.exe
+.\src-tauri\target\release\spindle.exe
 ```
 
 Use an installer to distribute the app. The repository does not currently configure
@@ -178,7 +178,7 @@ npm run tauri -- build --bundles deb,appimage
 
 | Output | Location |
 | --- | --- |
-| Application executable | `src-tauri/target/release/agent-organizer` |
+| Application executable | `src-tauri/target/release/spindle` |
 | Debian package | `src-tauri/target/release/bundle/deb/*.deb` |
 | AppImage | `src-tauri/target/release/bundle/appimage/*.AppImage` |
 | RPM (when requested) | `src-tauri/target/release/bundle/rpm/*.rpm` |
@@ -192,7 +192,7 @@ To build and run the executable without packaging:
 
 ```bash
 npm run tauri -- build --no-bundle
-./src-tauri/target/release/agent-organizer
+./src-tauri/target/release/spindle
 ```
 
 To try a package, replace the example filename with the generated artifact:
@@ -239,13 +239,13 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ## Optional: Windows development from WSL
 
 If your source checkout lives in WSL, `scripts/win.sh` mirrors it to
-`C:\Users\<user>\dev\agent-organizer` and runs commands there using the Windows
+`C:\Users\<user>\dev\spindle` and runs commands there using the Windows
 toolchain. Install the Windows prerequisites on the host and `rsync` in WSL first.
 Run these commands in an **Ubuntu/WSL Bash terminal**, from the source checkout,
 rather than in PowerShell opened at a `\\wsl.localhost\...` path:
 
 ```bash
-cd /home/cpamp/workspace/agent-organizer # Replace with your WSL checkout path.
+cd /home/cpamp/workspace/spindle # Replace with your WSL checkout path.
 bash scripts/win.sh npm ci
 bash scripts/win.sh npm run tauri -- build
 ```
@@ -254,10 +254,10 @@ For development, run `bash scripts/win.sh npm run tauri -- dev` instead of the
 build command. If `rsync` is missing, install it in WSL with
 `sudo apt install rsync`.
 
-Set `AO_WIN_DIR` to a Windows-format path to choose another destination:
+Set `SPINDLE_WIN_DIR` to a Windows-format path to choose another destination:
 
 ```bash
-export AO_WIN_DIR='C:\dev\agent-organizer'
+export SPINDLE_WIN_DIR='C:\dev\spindle'
 ```
 
 Use a dedicated mirror directory: the helper uses `rsync --delete`, so edits made
@@ -282,8 +282,8 @@ directory. Running npm/Cargo directly in WSL uses the Linux toolchain instead.
 - **Port 1420 is in use:** stop the other development server before starting Tauri.
 - **Windows build cannot replace the executable:** close the running app and retry.
 
-For an isolated run, set `AGENT_ORGANIZER_DATA_DIR` to a scratch directory before
-launching. Otherwise, the app stores `agent-organizer.sqlite3` in Tauri's per-user
+For an isolated run, set `SPINDLE_DATA_DIR` to a scratch directory before
+launching. Otherwise, the app stores `spindle.sqlite3` in Tauri's per-user
 app data directory. Saved configuration survives restarts; running processes and
 terminal scrollback do not.
 

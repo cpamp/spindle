@@ -1,4 +1,4 @@
-//! `agent-organizer organizer-mcp`: the stdio MCP server a CLI runs from its session's MCP
+//! `spindle organizer-mcp`: the stdio MCP server a CLI runs from its session's MCP
 //! configuration. It speaks MCP (newline-delimited JSON-RPC 2.0) on stdin/stdout and forwards each
 //! tool call to the running app with the session's token. It never opens the database or starts
 //! the app. Diagnostics go to stderr; stdout carries only protocol messages.
@@ -58,7 +58,7 @@ pub fn run() -> i32 {
         match &connection {
         Some(c) => protocol::call(&c.endpoint, &c.token, call).unwrap_or_else(|e| {
             Reply::error(format!(
-                "The Agent Organizer app isn't reachable ({e}). It may have been closed or restarted; restart this agent from the app."
+                "The Spindle app isn't reachable ({e}). It may have been closed or restarted; restart this agent from the app."
             ))
         }),
         None => Reply::error(protocol::UNAUTHORIZED),
@@ -318,8 +318,8 @@ mod tests {
         let inherited = Connection::from_env(env(&[
             (ENDPOINT_VAR, "/e"),
             (TOKEN_VAR, "t"),
-            (EXPANDED_ENDPOINT_VAR, "${AGENT_ORGANIZER_MCP_ENDPOINT}"),
-            (EXPANDED_TOKEN_VAR, "${AGENT_ORGANIZER_MCP_TOKEN}"),
+            (EXPANDED_ENDPOINT_VAR, "${SPINDLE_MCP_ENDPOINT}"),
+            (EXPANDED_TOKEN_VAR, "${SPINDLE_MCP_TOKEN}"),
         ]))
         .unwrap();
         assert_eq!((&*inherited.endpoint, &*inherited.token), ("/e", "t"));
@@ -331,8 +331,8 @@ mod tests {
         assert_eq!((&*expanded.endpoint, &*expanded.token), ("/x", "u"));
         assert!(
             Connection::from_env(env(&[
-                (EXPANDED_ENDPOINT_VAR, "${AGENT_ORGANIZER_MCP_ENDPOINT}"),
-                (EXPANDED_TOKEN_VAR, "${AGENT_ORGANIZER_MCP_TOKEN}"),
+                (EXPANDED_ENDPOINT_VAR, "${SPINDLE_MCP_ENDPOINT}"),
+                (EXPANDED_TOKEN_VAR, "${SPINDLE_MCP_TOKEN}"),
             ]))
             .is_none()
         );

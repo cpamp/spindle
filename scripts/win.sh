@@ -9,7 +9,7 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 win_home="$(cd /mnt/c && cmd.exe /c 'echo %USERPROFILE%' 2>/dev/null | tr -d '\r')"
-win_dir="${AO_WIN_DIR:-$win_home\\dev\\agent-organizer}"
+win_dir="${SPINDLE_WIN_DIR:-$win_home\\dev\\spindle}"
 dest="$(wslpath -u "$win_dir")"
 
 mkdir -p "$dest"

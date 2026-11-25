@@ -74,7 +74,7 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
 ### D12. Development: source in WSL, mirrored to Windows for build and test
 - **Alternatives:** Run Windows cargo/npm directly on a `\\wsl$` path.
 - **Reason:** Windows tools on UNC paths are slow and break file watching and some build scripts.
-  `scripts/win.sh` rsyncs the source to `C:\Users\<user>\dev\agent-organizer` and runs a command
+  `scripts/win.sh` rsyncs the source to `C:\Users\<user>\dev\spindle` and runs a command
   there.
 
 ### D13. Clear the inherited "ignore Ctrl+C" flag before spawning sessions
@@ -198,8 +198,8 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   `rusqlite` 0.41 needs Rust 1.89, so `rust-version` moved from 1.85 to 1.89 (both test machines run 1.99).
 
 ### D24. Database location and startup failure
-- **Decision:** `%APPDATA%\dev.agent-organizer.app\agent-organizer.sqlite3` (Tauri's app data
-  folder), overridable with `AGENT_ORGANIZER_DATA_DIR` for test instances. If the database can't be
+- **Decision:** `%APPDATA%\dev.spindle.app\spindle.sqlite3` (Tauri's app data
+  folder), overridable with `SPINDLE_DATA_DIR` for test instances. If the database can't be
   opened, setup fails and the app exits with the error logged. It never falls back to an empty
   in-memory store.
 - **Alternatives:** A folder next to the executable; an in-memory fallback.
@@ -370,12 +370,12 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   notification history. Clicking it was not automated (see D40).
 
 ### D35. Attention events: the app binary is the hook helper; one local IPC endpoint per app run
-- **Decision:** `agent-organizer attention-hook <claude|codex> [payload]` is handled in `main`
+- **Decision:** `spindle attention-hook <claude|codex> [payload]` is handled in `main`
   before Tauri starts. It parses the provider payload into a small normalized event (pure,
   unit-tested functions). It sends one JSON line to the app, always exits 0, prints nothing, and
-  gives up after ~2 s. The app listens on a named pipe `\\.\pipe\agent-organizer-<pid>-<uuid>`
+  gives up after ~2 s. The app listens on a named pipe `\\.\pipe\spindle-<pid>-<uuid>`
   (Unix: a socket in the temp folder), one listener thread, one short thread per connection, 64 KiB
-  message cap. Each session gets `AGENT_ORGANIZER_ENDPOINT` and `AGENT_ORGANIZER_SESSION` in its
+  message cap. Each session gets `SPINDLE_ENDPOINT` and `SPINDLE_SESSION` in its
   environment. Hooks inherit them, so the hook command itself is identical for every session. Events
   for unknown, exited or agent-less sessions are dropped.
 - **Alternatives:** A separate helper executable; loopback TCP; parsing provider payloads in the app;
@@ -1087,16 +1087,16 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   - **Credential.** 256-bit token from the OS CSPRNG (`getrandom`) per MCP-enabled launch, stored
     as a SHA-256 digest mapped to (agent, runtime session), compared over every grant in constant
     time. Revoked on stop, close, exit, agent removal, toggle off, failed spawn and shutdown;
-    nothing persists. Passed only as `AGENT_ORGANIZER_MCP_TOKEN` (endpoint:
-    `AGENT_ORGANIZER_MCP_ENDPOINT`) in the CLI's environment. Every launch removes all
-    `AGENT_ORGANIZER_MCP_*` variables first (`SpawnSpec.env_remove`), and agents can't set them.
+    nothing persists. Passed only as `SPINDLE_MCP_TOKEN` (endpoint:
+    `SPINDLE_MCP_ENDPOINT`) in the CLI's environment. Every launch removes all
+    `SPINDLE_MCP_*` variables first (`SpawnSpec.env_remove`), and agents can't set them.
   - **Providers.** `Provider::organizer_setup`, launch time only, `None` = unsupported (launch
     proceeds; `SessionInfo.organizer = unsupported`). Claude Code: `--mcp-config
     <data>/organizer/claude-mcp.json` (no `--strict-mcp-config`); the file holds no secret, so it is
-    shared and written only when it changes. Its server `env` maps `${AGENT_ORGANIZER_MCP_*}` to
+    shared and written only when it changes. Its server `env` maps `${SPINDLE_MCP_*}` to
     `…_FROM_CONFIG` names, which the bridge uses only if the inherited variables are missing, so it
     works whether or not Claude Code passes its environment to stdio servers. Codex: `-c
-    mcp_servers.agent_organizer.{command,args,env_vars}` with TOML literal strings (no `"`, D7);
+    mcp_servers.spindle.{command,args,env_vars}` with TOML literal strings (no `"`, D7);
     `env_vars` forwards the two variables (parsing checked with Codex 0.159.2 `codex mcp list`).
     Cursor and custom: unsupported.
   - **Scope and tools.** `organizer/service.rs` derives scope from the token only: the caller's

@@ -68,7 +68,7 @@ pub fn send(endpoint: &str, message: &[u8]) -> io::Result<()> {
 fn new_endpoint() -> String {
     let unique = format!("{}-{}", std::process::id(), uuid::Uuid::new_v4().simple());
     if cfg!(windows) {
-        format!(r"\\.\pipe\agent-organizer-{unique}")
+        format!(r"\\.\pipe\spindle-{unique}")
     } else {
         // Socket paths are limited to ~100 bytes; keep it short.
         std::env::temp_dir()

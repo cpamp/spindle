@@ -11,7 +11,7 @@ verified** (details below). One spec deviation: the notification library (D40).
   `-c notify=[…]`. Both were probed on Windows: they ran, inherited the session environment, and
   left global config untouched. Codex `hooks` were rejected because they need trust state in the
   user's config. No approach required global config changes.
-- **Event path:** provider hook → `agent-organizer.exe attention-hook <claude|codex>`, a helper mode
+- **Event path:** provider hook → `spindle.exe attention-hook <claude|codex>`, a helper mode
   of the app binary that parses the payload and exits 0 silently → per-run named pipe (Unix socket
   elsewhere) → `SessionManager` → `SessionInfo.attention` → `sessions-changed` → UI.
   Hook configuration is session-scoped: env vars, prepended arguments, and one file in the app's
