@@ -6,7 +6,7 @@ use crate::agents::worktrees::{
     RemovalResult, RemoveWorktree,
 };
 use crate::domain::Workspace;
-use crate::git::changes::{FilePatch, FileSides, WorkspaceChanges};
+use crate::git::changes::{FilePatch, FileSides, Side, WorkspaceChanges};
 use crate::git::{Repository, Status};
 use tauri::State;
 
@@ -36,12 +36,12 @@ git_command!(
     |m| m.workspace_changes(&id)
 );
 git_command!(
-    file_patch(id: String, path: String, original_path: Option<String>) -> FilePatch,
-    |m| m.file_patch(&id, &path, original_path.as_deref())
+    file_patch(id: String, path: String, original_path: Option<String>, side: Side) -> FilePatch,
+    |m| m.file_patch(&id, &path, original_path.as_deref(), side)
 );
 git_command!(
-    file_sides(id: String, path: String, original_path: Option<String>) -> FileSides,
-    |m| m.file_sides(&id, &path, original_path.as_deref())
+    file_sides(id: String, path: String, original_path: Option<String>, side: Side) -> FileSides,
+    |m| m.file_sides(&id, &path, original_path.as_deref(), side)
 );
 git_command!(workspace_branches(id: String) -> Vec<BranchChoice>, |m| m
     .workspace_branches(&id));
@@ -49,6 +49,16 @@ git_command!(stage_paths(id: String, paths: Vec<String>) -> (), |m| m
     .stage_paths(&id, paths));
 git_command!(unstage_paths(id: String, paths: Vec<String>) -> (), |m| m
     .unstage_paths(&id, paths));
+git_command!(stage_all(id: String) -> (), |m| m.stage_all(&id));
+git_command!(unstage_all(id: String) -> (), |m| m.unstage_all(&id));
+git_command!(
+    set_index_text(id: String, path: String, text: String, expected: Option<String>) -> String,
+    |m| m.set_index_text(&id, &path, &text, expected.as_deref())
+);
+git_command!(
+    write_file(id: String, path: String, text: String, expected: Option<String>) -> String,
+    |m| m.write_file(&id, &path, &text, expected.as_deref())
+);
 git_command!(commit(id: String, message: String) -> String, |m| m
     .commit(&id, message));
 git_command!(

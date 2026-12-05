@@ -1,6 +1,6 @@
 //! Local and network Git writes (Phases 8c and 8e). Call these on `Git::at_toplevel`, so paths are
 //! repo-root-relative. Never forced: when Git refuses, its reason is what the user sees.
-use super::changes::with_paths;
+use super::changes::{ABSENT, content_hash, is_conflict, is_file_mode, with_paths};
 use super::{Git, GitError, MESSAGE_LIMIT, Result, failure};
 use crate::platform::process_tree::ProcessTree;
 use std::io::{Read, Write};
@@ -9,6 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+/// The start of `write_file`'s refusal when the disk copy changed; the frontend offers to overwrite.
+pub const FILE_CHANGED: &str = "This file changed on disk since it was opened.";
+/// Command lines are limited to 32 767 characters on Windows. Paths beyond this go in another run.
+const PATHS_PER_COMMAND: usize = 8000;
 
 const ACTION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_millis(20);
@@ -79,17 +84,20 @@ impl Git {
 
     pub fn stage(&self, paths: &[String]) -> Result<()> {
         let paths = self.checked_list(paths)?;
-        // After `git mv`, a rename's old name is in neither place, and naming it fails the command.
-        let indexed = self.run(&with_paths(&["ls-files", "-z"], &paths))?;
-        let known: Vec<&str> = paths
-            .into_iter()
-            .filter(|path| {
-                indexed.split(|b| *b == 0).any(|p| p == path.as_bytes())
-                    || std::fs::symlink_metadata(self.root.join(path)).is_ok()
-            })
-            .collect();
-        if !known.is_empty() {
-            self.act(&with_paths(&["add"], &known), None)?;
+        for chunk in path_chunks(&paths) {
+            // After `git mv`, a rename's old name is in neither place, and naming it fails the command.
+            let indexed = self.run(&with_paths(&["ls-files", "-z"], chunk))?;
+            let known: Vec<&str> = chunk
+                .iter()
+                .copied()
+                .filter(|path| {
+                    indexed.split(|b| *b == 0).any(|p| p == path.as_bytes())
+                        || std::fs::symlink_metadata(self.root.join(path)).is_ok()
+                })
+                .collect();
+            if !known.is_empty() {
+                self.act(&with_paths(&["add"], &known), None)?;
+            }
         }
         Ok(())
     }
@@ -98,8 +106,155 @@ impl Git {
     /// with no commits, on a staged file edited since, and on a name neither side has any more.
     pub fn unstage(&self, paths: &[String]) -> Result<()> {
         let paths = self.checked_list(paths)?;
-        self.act(&with_paths(&["reset", "-q"], &paths), None)?;
+        for chunk in path_chunks(&paths) {
+            self.act(&with_paths(&["reset", "-q"], chunk), None)?;
+        }
         Ok(())
+    }
+
+    /// Everything but conflicts: staging one would mark it resolved, whatever the file contains.
+    pub fn stage_all(&self) -> Result<()> {
+        let status = self.status(false)?;
+        if !status.files.iter().any(|file| is_conflict(&file.status)) {
+            self.act(&["add", "-A"], None)?;
+            return Ok(());
+        }
+        let paths: Vec<String> = status
+            .files
+            .iter()
+            .filter(|file| !is_conflict(&file.status) && !file.status.ends_with('.'))
+            .flat_map(|file| [Some(file.path.clone()), file.original_path.clone()])
+            .flatten()
+            .collect();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.stage(&paths)
+    }
+
+    /// Always by name: a bare `git reset` also ends a merge in progress, and resets conflicts.
+    pub fn unstage_all(&self) -> Result<()> {
+        let status = self.status(false)?;
+        let paths: Vec<String> = status
+            .files
+            .iter()
+            .filter(|file| {
+                file.status != "?" && !is_conflict(&file.status) && !file.status.starts_with('.')
+            })
+            .flat_map(|file| [Some(file.path.clone()), file.original_path.clone()])
+            .flatten()
+            .collect();
+        if paths.is_empty() {
+            return Ok(());
+        }
+        self.unstage(&paths)
+    }
+
+    /// Stages `text` as the whole of `path`, for staging or unstaging some of a file's lines.
+    /// `expected` is the `content_hash` of the index copy the text was worked out from, read the
+    /// way `file_sides` reads it; `None` means the index had no copy. Returns the text's hash, the
+    /// `expected` of a following change to the same file.
+    pub fn set_index_text(&self, path: &str, text: &str, expected: Option<&str>) -> Result<String> {
+        self.check_path(path)?;
+        let changed = || {
+            GitError::Refused(
+                "The staged copy of this file changed since it was shown. Nothing was staged; review it again."
+                    .into(),
+            )
+        };
+        let listed = self.run(&with_paths(&["ls-files", "-s", "-z"], &[path]))?;
+        let mut entry = None;
+        for record in listed.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let record = std::str::from_utf8(record).map_err(|_| GitError::Parse("ls-files"))?;
+            let (fields, name) = record.split_once('\t').ok_or(GitError::Parse("ls-files"))?;
+            if name != path {
+                continue;
+            }
+            let [mode, _, stage] = fields.split(' ').collect::<Vec<_>>()[..] else {
+                return Err(GitError::Parse("ls-files"));
+            };
+            if stage != "0" {
+                return Err(GitError::Refused(
+                    "Resolve this conflict in an agent or terminal.".into(),
+                ));
+            }
+            entry = Some(mode.to_string());
+        }
+        if self.filter_on(&[path])?.is_some() {
+            return Err(GitError::Refused(
+                "This file uses a Git filter, so stage it whole.".into(),
+            ));
+        }
+        let current = match entry {
+            Some(_) => Some(content_hash(&self.index_side(path)?.ok_or_else(changed)?)),
+            None => None,
+        };
+        if current.as_deref() != expected {
+            return Err(changed());
+        }
+        let mode = match entry {
+            Some(mode) => mode,
+            None => self.disk_mode(path),
+        };
+        if mode == ABSENT || !is_file_mode(&mode) {
+            return Err(GitError::Refused(
+                "Only regular files can be staged by line.".into(),
+            ));
+        }
+        let path_arg = format!("--path={path}");
+        let id = self.act(&["hash-object", "-w", &path_arg, "--stdin"], Some(text))?;
+        let id = std::str::from_utf8(&id)
+            .map_err(|_| GitError::Parse("hash-object"))?
+            .trim();
+        let info = format!("{mode},{id},{path}");
+        self.act(&["update-index", "--add", "--cacheinfo", &info], None)?;
+        Ok(content_hash(text.as_bytes()))
+    }
+
+    /// Saves an edit to a file with unstaged changes. `expected` is the `content_hash` of the disk
+    /// copy the edit started from; `None` overwrites whatever is there. Returns the new hash.
+    pub fn write_file(&self, path: &str, text: &str, expected: Option<&str>) -> Result<String> {
+        self.check_path(path)?;
+        let listed = !self
+            .run(&with_paths(&["diff", "--name-only", "-z"], &[path]))?
+            .is_empty();
+        if !listed && !self.is_untracked(path)? {
+            return Err(GitError::Refused(
+                "Only files with unstaged changes can be edited here.".into(),
+            ));
+        }
+        let file = self.root.join(path);
+        if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+            return Err(GitError::Refused(
+                "This isn't a regular file on disk.".into(),
+            ));
+        }
+        if let Some(expected) = expected
+            && content_hash(&std::fs::read(&file)?) != expected
+        {
+            return Err(GitError::Refused(FILE_CHANGED.into()));
+        }
+        std::fs::write(&file, text)?;
+        Ok(content_hash(text.as_bytes()))
+    }
+
+    /// What `git add` would record for a file the index doesn't have yet.
+    fn disk_mode(&self, path: &str) -> String {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let executable = std::fs::metadata(self.root.join(path))
+                .is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+            let honoured = self
+                .run(&["config", "--bool", "core.fileMode"])
+                .map(|out| String::from_utf8_lossy(&out).trim() != "false")
+                .unwrap_or(true);
+            if executable && honoured {
+                return "100755".into();
+            }
+        }
+        let _ = path;
+        "100644".into()
     }
 
     /// Returns Git's one-line summary of the new commit.
@@ -162,6 +317,23 @@ impl Git {
         };
         command
     }
+}
+
+/// Splits paths so that no command line goes over `PATHS_PER_COMMAND` characters of them.
+fn path_chunks<'a, 'b>(paths: &'b [&'a str]) -> Vec<&'b [&'a str]> {
+    let mut chunks = Vec::new();
+    let (mut start, mut length) = (0, 0);
+    for (i, path) in paths.iter().enumerate() {
+        if i > start && length + path.len() > PATHS_PER_COMMAND {
+            chunks.push(&paths[start..i]);
+            (start, length) = (i, 0);
+        }
+        length += path.len() + 1;
+    }
+    if start < paths.len() {
+        chunks.push(&paths[start..]);
+    }
+    chunks
 }
 
 /// Keeps the end of a stream, which is where a failing hook says why.
@@ -316,6 +488,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn path_chunks_keep_command_lines_short_and_lose_nothing() {
+        let long = "x".repeat(3000);
+        let paths: Vec<&str> = vec![&long; 7];
+        let chunks = path_chunks(&paths);
+        assert_eq!(
+            chunks.iter().map(|c| c.len()).collect::<Vec<_>>(),
+            [2, 2, 2, 1]
+        );
+        assert_eq!(chunks.concat(), paths);
+        // One path longer than the limit still goes, alone.
+        let huge = "y".repeat(PATHS_PER_COMMAND + 1);
+        assert_eq!(path_chunks(&[&huge, "a"]), [&[&huge[..]][..], &["a"][..]]);
+        assert!(path_chunks(&[]).is_empty());
     }
 
     #[test]

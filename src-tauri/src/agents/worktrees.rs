@@ -4,7 +4,7 @@ use super::hierarchy::{FeatureCreated, NewFeature, existing_dir, folder_name, fo
 use super::session_manager::lock;
 use super::{SessionError, SessionManager};
 use crate::domain::{Feature, Repo, SessionInfo, Workspace, WorkspaceKind};
-use crate::git::changes::{FilePatch, FileSides, WorkspaceChanges};
+use crate::git::changes::{FilePatch, FileSides, Side, WorkspaceChanges};
 use crate::git::{self, Git, Repository, Status, Worktree};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -83,22 +83,65 @@ pub struct GitOperation {
     pub action: String,
 }
 
+/// What a Git action can't share with another in the same work tree. Git itself allows one index
+/// writer at a time (`index.lock`); fetch and push only touch refs and the network, so staging
+/// carries on beside them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GitLock {
+    Index,
+    Network,
+}
+const INDEX: &[GitLock] = &[GitLock::Index];
+const NETWORK: &[GitLock] = &[GitLock::Network];
+/// Pull fetches as well as merging.
+const BOTH: &[GitLock] = &[GitLock::Index, GitLock::Network];
+
 pub(super) struct RunningGit {
     pub info: GitOperation,
     pub cancellation: Arc<AtomicBool>,
+    pub tree: PathBuf,
+    locks: &'static [GitLock],
+    /// Staging: quick, not listed as an operation, and it waits for its turn instead of refusing.
+    quiet: bool,
+}
+
+/// How a Git action takes its turn in a work tree.
+#[derive(Clone, Copy)]
+struct Turn {
+    label: &'static str,
+    locks: &'static [GitLock],
+    quiet: bool,
+}
+const fn listed(label: &'static str, locks: &'static [GitLock]) -> Turn {
+    Turn {
+        label,
+        locks,
+        quiet: false,
+    }
+}
+const fn quiet(label: &'static str) -> Turn {
+    Turn {
+        label,
+        locks: INDEX,
+        quiet: true,
+    }
 }
 
 /// Marks a work tree busy until dropped.
 struct GitBusy<'a> {
     manager: &'a SessionManager,
-    tree: PathBuf,
+    operation: String,
     workspace_id: String,
+    quiet: bool,
     cancellation: Arc<AtomicBool>,
 }
 impl Drop for GitBusy<'_> {
     fn drop(&mut self) {
-        lock(&self.manager.inner.git_busy).remove(&self.tree);
-        self.manager.inner.events.git_operations_changed();
+        lock(&self.manager.inner.git_busy).retain(|running| running.info.id != self.operation);
+        self.manager.inner.git_released.notify_all();
+        if !self.quiet {
+            self.manager.inner.events.git_operations_changed();
+        }
         self.manager
             .inner
             .events
@@ -172,22 +215,24 @@ impl SessionManager {
         id: &str,
         path: &str,
         original_path: Option<&str>,
+        side: Side,
     ) -> Result<FilePatch, SessionError> {
         let _lifecycle = lock(&self.inner.lifecycle);
         Ok(self
             .workspace_toplevel(id)?
-            .file_patch(path, original_path)?)
+            .file_patch(path, original_path, side)?)
     }
     pub fn file_sides(
         &self,
         id: &str,
         path: &str,
         original_path: Option<&str>,
+        side: Side,
     ) -> Result<FileSides, SessionError> {
         let _lifecycle = lock(&self.inner.lifecycle);
         Ok(self
             .workspace_toplevel(id)?
-            .file_sides(path, original_path)?)
+            .file_sides(path, original_path, side)?)
     }
     pub fn workspace_branches(&self, id: &str) -> Result<Vec<BranchChoice>, SessionError> {
         let _lifecycle = lock(&self.inner.lifecycle);
@@ -222,49 +267,106 @@ impl SessionManager {
     }
     /// Call with `lifecycle` held, so a removal can't start between its check and this. Keyed by
     /// work tree, because a subfolder workspace or an alias under another project shares one.
+    /// `Ok(Err(tree))` means wait for `tree` (`wait_for_turn`) and try again: a quiet action waits
+    /// for anything, and anything waits for a quiet one, which is over in moments.
     fn hold_git_busy(
         &self,
         repo: &Git,
         id: &str,
-        action: &str,
-    ) -> Result<GitBusy<'_>, SessionError> {
+        turn: Turn,
+    ) -> Result<Result<GitBusy<'_>, PathBuf>, SessionError> {
         let tree = repo.root().canonicalize().map_err(git::GitError::from)?;
         if self.inner.shutting_down.load(Ordering::SeqCst) {
             return Err(invalid("The app is quitting."));
         }
         let workspace = self.workspace(id)?;
         let cancellation = Arc::new(AtomicBool::new(false));
+        let operation = uuid::Uuid::new_v4().to_string();
         {
             let mut running = lock(&self.inner.git_busy);
-            if running.contains_key(&tree) {
+            let blocker = running.iter().find(|other| {
+                other.tree == tree && other.locks.iter().any(|l| turn.locks.contains(l))
+            });
+            if let Some(blocker) = blocker {
+                if turn.quiet || blocker.quiet {
+                    return Ok(Err(tree));
+                }
                 return Err(invalid("Another Git action is running here."));
             }
-            running.insert(
-                tree.clone(),
-                RunningGit {
-                    info: GitOperation {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        workspace_id: id.into(),
-                        workspace_name: workspace.name,
-                        path: repo.root().to_string_lossy().into(),
-                        action: action.into(),
-                    },
-                    cancellation: cancellation.clone(),
+            running.push(RunningGit {
+                info: GitOperation {
+                    id: operation.clone(),
+                    workspace_id: id.into(),
+                    workspace_name: workspace.name,
+                    path: repo.root().to_string_lossy().into(),
+                    action: turn.label.into(),
                 },
-            );
+                cancellation: cancellation.clone(),
+                tree,
+                locks: turn.locks,
+                quiet: turn.quiet,
+            });
         }
-        self.inner.events.git_operations_changed();
-        Ok(GitBusy {
+        if !turn.quiet {
+            self.inner.events.git_operations_changed();
+        }
+        Ok(Ok(GitBusy {
             manager: self,
-            tree,
+            operation,
             workspace_id: id.into(),
+            quiet: turn.quiet,
             cancellation,
-        })
+        }))
+    }
+
+    /// Without `lifecycle`, which agent starts and every read need while this waits.
+    fn wait_for_turn(&self, tree: &Path, turn: Turn) {
+        let mut running = lock(&self.inner.git_busy);
+        while !self.inner.shutting_down.load(Ordering::SeqCst)
+            && running.iter().any(|other| {
+                other.tree == tree && other.locks.iter().any(|l| turn.locks.contains(l))
+            })
+        {
+            // A timeout too, so a missed wakeup costs a moment and not the action.
+            running = self
+                .inner
+                .git_released
+                .wait_timeout(running, std::time::Duration::from_millis(250))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+
+    /// Resolves the workspace and takes its turn, waiting where `hold_git_busy` says to. `prepare`
+    /// runs with `lifecycle` held and can answer early, as pull and switch do when agents run.
+    fn take_turn<T>(
+        &self,
+        id: &str,
+        turn: Turn,
+        prepare: impl Fn(&Git) -> Result<Option<T>, SessionError>,
+    ) -> Result<Result<(Git, GitBusy<'_>), T>, SessionError> {
+        loop {
+            let tree = {
+                let _lifecycle = lock(&self.inner.lifecycle);
+                let repo = self.workspace_toplevel(id)?;
+                match self.hold_git_busy(&repo, id, turn)? {
+                    Ok(busy) => {
+                        if let Some(answer) = prepare(&repo)? {
+                            return Ok(Err(answer));
+                        }
+                        return Ok(Ok((repo.cancellable(busy.cancellation.clone()), busy)));
+                    }
+                    Err(tree) => tree,
+                }
+            };
+            self.wait_for_turn(&tree, turn);
+        }
     }
 
     pub fn git_operations(&self) -> Vec<GitOperation> {
         let mut operations: Vec<_> = lock(&self.inner.git_busy)
-            .values()
+            .iter()
+            .filter(|op| !op.quiet)
             .map(|op| op.info.clone())
             .collect();
         operations.sort_by(|a, b| a.id.cmp(&b.id));
@@ -274,7 +376,7 @@ impl SessionManager {
     pub fn cancel_git_operation(&self, id: &str) -> Result<(), SessionError> {
         // Cancelling a finished operation is harmless, even if another action started since.
         if let Some(operation) = lock(&self.inner.git_busy)
-            .values()
+            .iter()
             .find(|op| op.info.id == id)
         {
             operation.cancellation.store(true, Ordering::SeqCst);
@@ -287,29 +389,60 @@ impl SessionManager {
     fn git_action<T>(
         &self,
         id: &str,
-        label: &str,
+        turn: Turn,
         action: impl FnOnce(&Git) -> Result<T, git::GitError>,
     ) -> Result<T, SessionError> {
-        let (repo, _busy) = {
-            let _lifecycle = lock(&self.inner.lifecycle);
-            let repo = self.workspace_toplevel(id)?;
-            let busy = self.hold_git_busy(&repo, id, label)?;
-            (repo.cancellable(busy.cancellation.clone()), busy)
-        };
-        Ok(action(&repo)?)
+        match self.take_turn(id, turn, |_| Ok(None::<std::convert::Infallible>))? {
+            Ok((repo, _busy)) => Ok(action(&repo)?),
+            Err(never) => match never {},
+        }
     }
     pub fn stage_paths(&self, id: &str, paths: Vec<String>) -> Result<(), SessionError> {
-        self.git_action(id, "Stage", |repo| repo.stage(&paths))
+        self.git_action(id, quiet("Stage"), |repo| repo.stage(&paths))
     }
     pub fn unstage_paths(&self, id: &str, paths: Vec<String>) -> Result<(), SessionError> {
-        self.git_action(id, "Unstage", |repo| repo.unstage(&paths))
+        self.git_action(id, quiet("Unstage"), |repo| repo.unstage(&paths))
+    }
+    pub fn stage_all(&self, id: &str) -> Result<(), SessionError> {
+        self.git_action(id, quiet("Stage all"), Git::stage_all)
+    }
+    pub fn unstage_all(&self, id: &str) -> Result<(), SessionError> {
+        self.git_action(id, quiet("Unstage all"), Git::unstage_all)
+    }
+    /// Returns the staged text's hash, for a following change to the same file.
+    pub fn set_index_text(
+        &self,
+        id: &str,
+        path: &str,
+        text: &str,
+        expected: Option<&str>,
+    ) -> Result<String, SessionError> {
+        self.git_action(id, quiet("Stage lines"), |repo| {
+            repo.set_index_text(path, text, expected)
+        })
+    }
+    /// Not a Git action: it only writes a file the work tree already has changes in.
+    pub fn write_file(
+        &self,
+        id: &str,
+        path: &str,
+        text: &str,
+        expected: Option<&str>,
+    ) -> Result<String, SessionError> {
+        let repo = {
+            let _lifecycle = lock(&self.inner.lifecycle);
+            self.workspace_toplevel(id)?
+        };
+        Ok(repo.write_file(path, text, expected)?)
     }
     /// Returns Git's one-line summary of the new commit.
     pub fn commit(&self, id: &str, message: String) -> Result<String, SessionError> {
-        self.git_action(id, "Commit", |repo| repo.commit(&message))
+        self.git_action(id, listed("Commit", INDEX), |repo| repo.commit(&message))
     }
     pub fn create_branch(&self, id: &str, branch: &str) -> Result<(), SessionError> {
-        self.git_action(id, "Create branch", |repo| repo.create_branch(branch))?;
+        self.git_action(id, listed("Create branch", INDEX), |repo| {
+            repo.create_branch(branch)
+        })?;
         self.save_branch(id, branch)
     }
     pub fn switch_branch(
@@ -318,16 +451,13 @@ impl SessionManager {
         branch: &str,
         confirm_running: bool,
     ) -> Result<GuardedAction, SessionError> {
-        let (repo, busy) = {
-            let _lifecycle = lock(&self.inner.lifecycle);
-            let repo = self.workspace_toplevel(id)?;
-            let busy = self.hold_git_busy(&repo, id, "Switch branch")?;
-            // Asked again on every request, so an agent started since the answer still counts.
-            let agents = self.agents_using(&repo.root().to_string_lossy())?;
-            if !agents.is_empty() && !confirm_running {
-                return Ok(GuardedAction::AgentsRunning { agents });
-            }
-            (repo.cancellable(busy.cancellation.clone()), busy)
+        // Asked again on every request, so an agent started since the answer still counts.
+        let turn = self.take_turn(id, listed("Switch branch", INDEX), |repo| {
+            self.agents_running(repo, confirm_running)
+        })?;
+        let (repo, busy) = match turn {
+            Ok(held) => held,
+            Err(answer) => return Ok(answer),
         };
         repo.switch_branch(branch)?;
         drop(busy);
@@ -335,26 +465,33 @@ impl SessionManager {
         Ok(GuardedAction::Done)
     }
     pub fn fetch(&self, id: &str) -> Result<(), SessionError> {
-        self.git_action(id, "Fetch", Git::fetch)
+        self.git_action(id, listed("Fetch", NETWORK), Git::fetch)
     }
 
     pub fn push(&self, id: &str) -> Result<(), SessionError> {
-        self.git_action(id, "Push", Git::push)
+        self.git_action(id, listed("Push", NETWORK), Git::push)
     }
 
     pub fn pull(&self, id: &str, confirm_running: bool) -> Result<GuardedAction, SessionError> {
-        let (repo, _busy) = {
-            let _lifecycle = lock(&self.inner.lifecycle);
-            let repo = self.workspace_toplevel(id)?;
-            let busy = self.hold_git_busy(&repo, id, "Pull")?;
-            let agents = self.agents_using(&repo.root().to_string_lossy())?;
-            if !agents.is_empty() && !confirm_running {
-                return Ok(GuardedAction::AgentsRunning { agents });
-            }
-            (repo.cancellable(busy.cancellation.clone()), busy)
+        let turn = self.take_turn(id, listed("Pull", BOTH), |repo| {
+            self.agents_running(repo, confirm_running)
+        })?;
+        let (repo, _busy) = match turn {
+            Ok(held) => held,
+            Err(answer) => return Ok(answer),
         };
         repo.pull()?;
         Ok(GuardedAction::Done)
+    }
+
+    /// The question pull and switch ask first, unless it was already answered.
+    fn agents_running(
+        &self,
+        repo: &Git,
+        confirmed: bool,
+    ) -> Result<Option<GuardedAction>, SessionError> {
+        let agents = self.agents_using(&repo.root().to_string_lossy())?;
+        Ok((!agents.is_empty() && !confirmed).then_some(GuardedAction::AgentsRunning { agents }))
     }
 
     fn save_branch(&self, id: &str, branch: &str) -> Result<(), SessionError> {
@@ -515,7 +652,7 @@ impl SessionManager {
         self.require_worktree_stopped(&workspace.path)?;
         // A running Git child holds its folder open on Windows, which is D33's concern again.
         let tree = Path::new(&workspace.path).canonicalize();
-        if tree.is_ok_and(|tree| lock(&self.inner.git_busy).contains_key(&tree)) {
+        if tree.is_ok_and(|tree| lock(&self.inner.git_busy).iter().any(|op| op.tree == tree)) {
             return Err(invalid(
                 "A Git action is running in this worktree. Wait for it to finish before removing it.",
             ));

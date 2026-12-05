@@ -5,7 +5,9 @@ use spindle_lib::agents::worktrees::NewWorktree;
 use spindle_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
 use spindle_lib::domain::{SessionInfo, Workspace, WorkspaceKind};
 use spindle_lib::git::Git;
-use spindle_lib::git::changes::{FileChange, FileSides, Hunk, Staged, WorkspaceChanges};
+use spindle_lib::git::changes::{
+    FileChange, FileSides, Hunk, Side, WorkspaceChanges, content_hash,
+};
 use spindle_lib::storage::Store;
 use std::path::{Path, PathBuf};
 
@@ -91,10 +93,16 @@ impl Env {
             .unwrap()
     }
 
+    /// The side the file is listed on, unstaged first: most tests have it on one only.
+    fn side(&self, path: &str) -> Side {
+        side_of(&self.changes(), path)
+    }
+
     fn patch(&self, path: &str, original: Option<&str>) -> String {
+        let side = self.side(path);
         let patch = self
             .manager
-            .file_patch(&self.workspace, path, original)
+            .file_patch(&self.workspace, path, original, side)
             .unwrap();
         assert!(!patch.truncated);
         patch.patch
@@ -102,7 +110,7 @@ impl Env {
 
     fn refused(&self, path: &str) -> String {
         self.manager
-            .file_patch(&self.workspace, path, None)
+            .file_patch(&self.workspace, path, None, Side::Unstaged)
             .unwrap_err()
             .to_string()
     }
@@ -119,16 +127,39 @@ fn run(path: &Path, args: &[&str]) -> String {
     String::from_utf8(Git::run_at(path, args).unwrap()).unwrap()
 }
 
-fn find<'a>(changes: &'a WorkspaceChanges, path: &str) -> &'a FileChange {
-    changes
-        .files
-        .iter()
-        .find(|f| f.path == path)
-        .unwrap_or_else(|| panic!("{path} is not in {:?}", changes.files))
+fn all(changes: &WorkspaceChanges) -> impl Iterator<Item = &FileChange> {
+    changes.unstaged.iter().chain(&changes.staged)
 }
 
+/// Unstaged first, like `Env::side`.
+fn find<'a>(changes: &'a WorkspaceChanges, path: &str) -> &'a FileChange {
+    all(changes)
+        .find(|f| f.path == path)
+        .unwrap_or_else(|| panic!("{path} is not in {changes:?}"))
+}
+
+fn side_of(changes: &WorkspaceChanges, path: &str) -> Side {
+    if changes.unstaged.iter().any(|f| f.path == path) {
+        Side::Unstaged
+    } else {
+        Side::Staged
+    }
+}
+
+/// Every path on either side, once.
 fn paths(changes: &WorkspaceChanges) -> Vec<&str> {
-    changes.files.iter().map(|f| f.path.as_str()).collect()
+    let mut paths: Vec<&str> = all(changes).map(|f| f.path.as_str()).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+fn listed(changes: &WorkspaceChanges, side: Side) -> Vec<&str> {
+    let files = match side {
+        Side::Staged => &changes.staged,
+        Side::Unstaged => &changes.unstaged,
+    };
+    files.iter().map(|f| f.path.as_str()).collect()
 }
 
 /// Edits, a delete, a rename, a binary change and an untracked file.
@@ -146,7 +177,8 @@ fn lists_every_kind_of_change() {
     make_changes(&env);
     let changes = env.changes();
     assert_eq!(changes.branch.as_deref(), Some("main"));
-    assert_eq!(changes.total_files, 5);
+    assert_eq!((changes.total_staged, changes.total_unstaged), (1, 4));
+    assert_eq!(listed(&changes, Side::Staged), ["new name.txt"]);
     assert_eq!(
         paths(&changes),
         [
@@ -161,12 +193,12 @@ fn lists_every_kind_of_change() {
     let edit = find(&changes, "tracked file.txt");
     assert_eq!(edit.status, "M");
     assert_eq!((edit.added, edit.deleted), (Some(2), Some(1)));
-    assert_eq!(edit.staged, Some(Staged::None));
+    assert!(!changes.staged.iter().any(|f| f.path == "tracked file.txt"));
     assert_eq!(find(&changes, "gone.txt").status, "D");
     let rename = find(&changes, "new name.txt");
     assert_eq!(rename.status, "R");
     assert_eq!(rename.original_path.as_deref(), Some("old name.txt"));
-    assert_eq!(rename.staged, Some(Staged::All));
+    assert_eq!(side_of(&changes, "new name.txt"), Side::Staged);
     let binary = find(&changes, "binary.dat");
     assert!(binary.binary && binary.added.is_none());
     let untracked = find(&changes, "untracked.txt");
@@ -248,7 +280,7 @@ fn no_commits_yet_compares_against_the_empty_tree() {
     assert_eq!(changes.head, None);
     assert_eq!(paths(&changes), ["first.txt", "staged.txt"]);
     assert_eq!(find(&changes, "staged.txt").status, "A");
-    assert_eq!(find(&changes, "staged.txt").staged, Some(Staged::All));
+    assert_eq!(listed(&changes, Side::Staged), ["staged.txt"]);
     let patch = env.patch("staged.txt", None);
     assert!(patch.contains("+staged\n"), "{patch}");
     let patch = env.patch("first.txt", None);
@@ -284,7 +316,11 @@ fn subfolder_workspace_lists_the_whole_repo_with_root_relative_paths() {
         ["outside.txt", "sub/inside.txt", "sub/new.txt"]
     );
     for path in paths(&changes) {
-        let patch = env.manager.file_patch(&workspace.id, path, None).unwrap();
+        let side = side_of(&changes, path);
+        let patch = env
+            .manager
+            .file_patch(&workspace.id, path, None, side)
+            .unwrap();
         assert!(patch.patch.contains(path), "{path}: {}", patch.patch);
     }
     assert_eq!(
@@ -312,7 +348,7 @@ fn not_a_repository_is_none_and_a_missing_folder_is_an_error() {
     assert_eq!(changes.unwrap(), None);
     assert!(
         env.manager
-            .file_patch(&workspace.id, "a.txt", None)
+            .file_patch(&workspace.id, "a.txt", None, Side::Unstaged)
             .is_err()
     );
     std::fs::remove_dir_all(&plain).unwrap();
@@ -336,7 +372,7 @@ fn diff_and_color_config_are_ignored() {
     env.git(&["config", "color.ui", "always"]);
     env.write("tracked file.txt", "changed\n");
     env.write("untracked.txt", "fresh\n");
-    assert_eq!(env.changes().total_files, 2);
+    assert_eq!(env.changes().total_unstaged, 2);
     for path in ["tracked file.txt", "untracked.txt"] {
         let patch = env.patch(path, None);
         assert!(patch.starts_with("diff --git "), "{patch}");
@@ -379,8 +415,8 @@ fn unusual_file_names_round_trip() {
         env.write(name, "x\n");
     }
     let changes = env.changes();
-    assert_eq!(changes.total_files, 5);
-    for file in &changes.files {
+    assert_eq!(changes.total_unstaged, 5);
+    for file in &changes.unstaged {
         let patch = env.patch(&file.path, None);
         assert!(patch.contains("+x\n"), "{:?}: {patch}", file.path);
     }
@@ -402,18 +438,27 @@ fn conflicts_are_marked() {
     let changes = env.changes();
     let conflict = find(&changes, "tracked file.txt");
     assert_eq!(conflict.status, "U");
-    assert_eq!(conflict.staged, Some(Staged::None));
+    assert!(changes.staged.is_empty());
+    assert!(changes.conflicts);
 }
 
 #[test]
-fn a_path_both_deleted_and_untracked_is_listed_once() {
+fn a_path_both_deleted_and_untracked_is_listed_on_each_side() {
     let env = Env::new();
     env.git(&["rm", "--cached", "tracked file.txt"]);
     let changes = env.changes();
-    assert_eq!(paths(&changes), ["tracked file.txt"]);
-    assert_eq!(find(&changes, "tracked file.txt").status, "D");
-    let patch = env.patch("tracked file.txt", None);
+    assert_eq!(listed(&changes, Side::Staged), ["tracked file.txt"]);
+    assert_eq!(listed(&changes, Side::Unstaged), ["tracked file.txt"]);
+    assert_eq!(changes.staged[0].status, "D");
+    assert_eq!(changes.unstaged[0].status, "?");
+    let patch = env
+        .manager
+        .file_patch(&env.workspace, "tracked file.txt", None, Side::Staged)
+        .unwrap()
+        .patch;
     assert!(patch.contains("deleted file mode"), "{patch}");
+    let patch = env.patch("tracked file.txt", None);
+    assert!(patch.contains("new file mode"), "{patch}");
 }
 
 #[test]
@@ -479,7 +524,8 @@ fn symlinks_are_not_followed() {
             .file_patch(
                 &env.workspace,
                 "tracked file.txt",
-                Some("folder-link/secret.txt")
+                Some("folder-link/secret.txt"),
+                Side::Unstaged
             )
             .is_err()
     );
@@ -496,7 +542,7 @@ fn a_big_patch_stops_on_a_line_boundary_with_no_child_left_running() {
     env.write("big.txt", &format!("{line}\n").repeat(20_000));
     let patch = env
         .manager
-        .file_patch(&env.workspace, "big.txt", None)
+        .file_patch(&env.workspace, "big.txt", None, Side::Unstaged)
         .unwrap();
     assert!(patch.truncated);
     assert!(patch.patch.len() <= 1024 * 1024);
@@ -507,7 +553,7 @@ fn a_big_patch_stops_on_a_line_boundary_with_no_child_left_running() {
     env.write("big.txt", "");
     let patch = env
         .manager
-        .file_patch(&env.workspace, "big.txt", None)
+        .file_patch(&env.workspace, "big.txt", None, Side::Unstaged)
         .unwrap();
     assert!(patch.truncated);
     assert!(patch.patch.ends_with(&format!("-{line}\n")));
@@ -525,9 +571,13 @@ fn a_big_patch_stops_on_a_line_boundary_with_no_child_left_running() {
 }
 
 fn sides(env: &Env, path: &str, original: Option<&str>) -> (String, String) {
+    sides_on(env, env.side(path), path, original)
+}
+
+fn sides_on(env: &Env, side: Side, path: &str, original: Option<&str>) -> (String, String) {
     match env
         .manager
-        .file_sides(&env.workspace, path, original)
+        .file_sides(&env.workspace, path, original, side)
         .unwrap()
     {
         FileSides::Available { base, current, .. } => (base, current),
@@ -545,7 +595,7 @@ fn texts(sides: FileSides) -> (String, String) {
 fn hunks(env: &Env, path: &str, original: Option<&str>) -> Vec<Hunk> {
     match env
         .manager
-        .file_sides(&env.workspace, path, original)
+        .file_sides(&env.workspace, path, original, env.side(path))
         .unwrap()
     {
         FileSides::Available { hunks, .. } => hunks,
@@ -563,7 +613,11 @@ fn hunk(base_start: u32, base_lines: u32, current_start: u32, current_lines: u32
 }
 
 fn no_preview(env: &Env, path: &str) -> String {
-    match env.manager.file_sides(&env.workspace, path, None).unwrap() {
+    match env
+        .manager
+        .file_sides(&env.workspace, path, None, env.side(path))
+        .unwrap()
+    {
         FileSides::Unavailable { reason } => reason,
         FileSides::Available { base, current, .. } => panic!("{path}: {base:?} {current:?}"),
     }
@@ -593,26 +647,58 @@ fn sides_cover_every_kind_of_change() {
             "moved\nlines\nhere\nand edited\n".into()
         )
     );
-    // Given only the new path, Git reports an addition, the same as `file_patch`.
-    assert_eq!(sides(&env, "new name.txt", None).0, "");
+    // Staged, given only the new path, Git reports an addition, the same as `file_patch`.
+    assert_eq!(sides_on(&env, Side::Staged, "new name.txt", None).0, "");
     assert!(no_preview(&env, "binary.dat").contains("binary"));
 }
 
 #[test]
-fn sides_show_staged_and_unstaged_work_against_the_base() {
+fn staged_sides_are_head_and_the_index_and_unstaged_the_index_and_the_disk() {
     let env = Env::new();
     env.write("tracked file.txt", "staged\n");
     env.git(&["add", "."]);
     env.write("tracked file.txt", "on disk\n");
     assert_eq!(
-        sides(&env, "tracked file.txt", None),
-        ("one\ntwo\nthree\n".into(), "on disk\n".into())
+        sides_on(&env, Side::Staged, "tracked file.txt", None),
+        ("one\ntwo\nthree\n".into(), "staged\n".into())
     );
-    // Unstaged by `git rm --cached`: the diff calls it deleted, so the sides do too.
+    assert_eq!(
+        sides_on(&env, Side::Unstaged, "tracked file.txt", None),
+        ("staged\n".into(), "on disk\n".into())
+    );
+    let hashes = |side| match env
+        .manager
+        .file_sides(&env.workspace, "tracked file.txt", None, side)
+        .unwrap()
+    {
+        FileSides::Available {
+            base_hash,
+            current_hash,
+            ..
+        } => (base_hash, current_hash),
+        FileSides::Unavailable { reason } => panic!("{reason}"),
+    };
+    // The index is the same copy from either side.
+    assert_eq!(hashes(Side::Staged).1, hashes(Side::Unstaged).0);
+    assert_eq!(hashes(Side::Unstaged).1, Some(content_hash(b"on disk\n")));
+    // `git rm --cached`: deleted in the index, and untracked on disk.
     env.git(&["rm", "--cached", "gone.txt"]);
     assert_eq!(
-        sides(&env, "gone.txt", None),
+        sides_on(&env, Side::Staged, "gone.txt", None),
         ("gone\n".into(), String::new())
+    );
+    assert_eq!(
+        sides_on(&env, Side::Unstaged, "gone.txt", None),
+        (String::new(), "gone\n".into())
+    );
+    let patch = env
+        .manager
+        .file_patch(&env.workspace, "tracked file.txt", None, Side::Staged)
+        .unwrap()
+        .patch;
+    assert!(
+        patch.contains("+staged\n") && !patch.contains("on disk"),
+        "{patch}"
     );
 }
 
@@ -669,7 +755,7 @@ fn sides_use_root_relative_paths_in_a_subfolder_workspace() {
     assert_eq!(
         texts(
             env.manager
-                .file_sides(&workspace.id, "sub/inside.txt", None)
+                .file_sides(&workspace.id, "sub/inside.txt", None, Side::Unstaged)
                 .unwrap()
         ),
         ("in\n".into(), "changed\n".into())
@@ -843,13 +929,18 @@ fn sides_fall_back_when_nothing_would_show_as_changed() {
     env.git(&["mv", "old name.txt", "new name.txt"]);
     let renamed = env
         .manager
-        .file_sides(&env.workspace, "new name.txt", Some("old name.txt"))
+        .file_sides(
+            &env.workspace,
+            "new name.txt",
+            Some("old name.txt"),
+            Side::Staged,
+        )
         .unwrap();
     assert!(matches!(renamed, FileSides::Unavailable { .. }));
     env.write("empty.txt", "");
     assert!(matches!(
         env.manager
-            .file_sides(&env.workspace, "empty.txt", None)
+            .file_sides(&env.workspace, "empty.txt", None, Side::Unstaged)
             .unwrap(),
         FileSides::Unavailable { .. }
     ));
@@ -893,7 +984,12 @@ fn sides_never_run_a_filter() {
     env.git(&["mv", "data.fake", "renamed.txt"]);
     let renamed = env
         .manager
-        .file_sides(&env.workspace, "renamed.txt", Some("data.fake"))
+        .file_sides(
+            &env.workspace,
+            "renamed.txt",
+            Some("data.fake"),
+            Side::Staged,
+        )
         .unwrap();
     assert!(
         matches!(renamed, FileSides::Unavailable { .. }),
@@ -919,7 +1015,7 @@ fn sides_only_read_what_git_reports() {
     ] {
         let message = env
             .manager
-            .file_sides(&env.workspace, path, None)
+            .file_sides(&env.workspace, path, None, Side::Unstaged)
             .unwrap_err()
             .to_string();
         assert!(
@@ -955,7 +1051,12 @@ fn sides_do_not_follow_symlinks() {
 
     assert!(
         env.manager
-            .file_sides(&env.workspace, "folder-link/secret.txt", None)
+            .file_sides(
+                &env.workspace,
+                "folder-link/secret.txt",
+                None,
+                Side::Unstaged
+            )
             .unwrap_err()
             .to_string()
             .contains("Not a file")
@@ -979,6 +1080,6 @@ fn the_file_list_stops_at_its_limit() {
         env.write(&format!("many/{i:04}.txt"), "x\n");
     }
     let changes = env.changes();
-    assert_eq!(changes.total_files, 2005);
-    assert_eq!(changes.files.len(), 2000);
+    assert_eq!(changes.total_unstaged, 2005);
+    assert_eq!(changes.unstaged.len(), 2000);
 }

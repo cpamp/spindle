@@ -1178,3 +1178,43 @@ Short entries: decision, alternatives, reason. Newest at the bottom of each phas
   and Cursor providers via `start_agent` with a multi-line prompt containing `" % ^ & | < > ! ; ' $
   \` and a leading `-`, and checks each CLI got it byte for byte after `--`. The cmd.exe side and the
   prompt-file fallback need a Windows run.
+
+### D72. Staging: an app-side list, two Git locks, two lists, line staging and editing
+- **Decision:** The Changes pane keeps its own copy of what's staged (`StagingModel`). A click
+  changes the lists at once and queues the Git work. One call runs at a time, and file clicks waiting
+  next to each other go to Git as one `add` and one `reset`. Each click has an epoch, and Git's
+  answer to a read started after a click finished replaces the drawn copy of it. A failed action
+  drops just its own clicks, shows Git's reason, and reads Git again. Rows and bulk buttons are
+  never disabled while Git works.
+  - **Locks:** a work tree has an index lock (stage, unstage, line staging, commit, switch,
+    create branch, pull) and a network lock (fetch, push, pull). Staging runs beside a push. Index
+    actions are "quiet": they aren't listed in `git_operations`, and they wait for their turn
+    (`git_released` condvar, without `lifecycle`) instead of being refused. A listed action that
+    meets a quiet one waits too.
+  - **Two lists:** staged (HEAD → index) and unstaged (index → work tree, untracked files and
+    conflicts), each with its own diff. Status letters come from `status --porcelain=v2`, and counts
+    from `diff --cached --numstat` and `diff --numstat`. That's three processes, as before.
+  - **Stage all:** `add -A`, or the explicit non-conflict paths when there are conflicts.
+    **Unstage all** always resets by path, because a bare `git reset` ends a merge in progress and
+    resets conflicts.
+  - **Line and hunk staging:** writes the new index copy whole (`hash-object -w --path` then
+    `update-index --cacheinfo`), worked out in `lineStaging.ts` from the two sides on screen. It is
+    not a patch, so context and whitespace settings can't make it fail. `set_index_text` refuses
+    unless the index copy's hash still matches what was shown (FNV-1a over the filtered text,
+    `content_hash`). Picking every line stages the file the ordinary way.
+  - **Editing:** only the unstaged side's disk copy can be edited, and not when the file mixes line
+    endings. CRLF is restored on save. `write_file` only writes files with unstaged changes and
+    refuses if the disk copy changed since it was opened, unless the user chooses to overwrite.
+    While edited, CodeMirror works out the changes itself (D48's override applies only to the text
+    Git's hunks came with). Staging a file with unsaved edits asks first: Save and stage (default),
+    Stage without saving (throws the edits away), or Cancel. For picked lines only Save and stage
+    or Cancel is offered: the lines exist only in the edited text.
+- **Alternatives:** Disabling controls while Git works (the old behaviour, which dropped clicks);
+  `git apply --cached` for line staging; libgit2 or gitoxide in process (faster index writes, but a
+  large dependency, and hooks and filters behave differently).
+- **Tested:** `staging.test.ts`, `stagingModel.test.ts` (batching, ordering, rollback, chained line
+  changes) and `lineStaging.test.ts`; `tests/git_actions.rs` checks staging waits for a commit and
+  runs during a push, stage all and unstage all with conflicts and a merge in progress,
+  `set_index_text` with autocrlf and stale hashes, and `write_file`. Needs a Windows run of the
+  manual checklist: rapid staging of 20+ files, line staging in Unified and Split, and editing a
+  CRLF file.

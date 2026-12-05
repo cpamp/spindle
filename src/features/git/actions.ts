@@ -2,9 +2,6 @@
 
 import type { FileChange } from "../../services/git";
 
-/** A partly staged file counts as not staged, so clicking it stages the rest. */
-export const isStaged = (file: FileChange): boolean => file.staged === "all";
-
 /** Staging a conflict would mark it resolved, whatever the file contains. */
 export const canStage = (file: FileChange): boolean => file.status !== "U";
 

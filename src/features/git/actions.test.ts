@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FileChange } from "../../services/git";
-import { canStage, isStaged, pathsOf, runningMessage, stagedCount } from "./actions";
+import { canStage, pathsOf, runningMessage, stagedCount } from "./actions";
 
 const file = (change: Partial<FileChange>): FileChange => ({
   status: "M",
@@ -9,16 +9,7 @@ const file = (change: Partial<FileChange>): FileChange => ({
   added: 1,
   deleted: 0,
   binary: false,
-  staged: "none",
   ...change,
-});
-
-describe("isStaged", () => {
-  it("makes clicking a partly staged file stage the rest", () => {
-    expect(isStaged(file({ staged: "all" }))).toBe(true);
-    expect(isStaged(file({ staged: "some" }))).toBe(false);
-    expect(isStaged(file({ staged: "none" }))).toBe(false);
-  });
 });
 
 describe("canStage", () => {

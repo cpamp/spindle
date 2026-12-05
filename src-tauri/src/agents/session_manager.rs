@@ -167,7 +167,9 @@ pub(super) struct Inner {
     pub(super) lifecycle: Mutex<()>,
     /// Work trees with a Git action running. They don't hold `lifecycle` while they run, so that a
     /// slow hook can't delay agent starts. Changed only with `lifecycle` held, except to release.
-    pub(super) git_busy: Mutex<HashMap<PathBuf, super::worktrees::RunningGit>>,
+    pub(super) git_busy: Mutex<Vec<super::worktrees::RunningGit>>,
+    /// Notified whenever an entry leaves `git_busy`, for actions waiting their turn.
+    pub(super) git_released: Condvar,
     pub(super) sessions: Mutex<BTreeMap<SessionId, Arc<Entry>>>,
     /// Signals for sessions that are still being registered. A process can ring a bell the moment
     /// it spawns. Added to with `sessions` locked, so none can slip in after they're taken.
@@ -212,7 +214,8 @@ impl SessionManager {
         let inner = Arc::new(Inner {
             store,
             lifecycle: Mutex::new(()),
-            git_busy: Mutex::new(HashMap::new()),
+            git_busy: Mutex::new(Vec::new()),
+            git_released: Condvar::new(),
             shutting_down: AtomicBool::new(false),
             sessions: Mutex::new(BTreeMap::new()),
             starting: Mutex::new(HashMap::new()),
@@ -749,7 +752,7 @@ impl SessionManager {
             if let Some(organizer) = self.inner.organizer.get() {
                 organizer.registry.revoke_all();
             }
-            for operation in lock(&self.inner.git_busy).values() {
+            for operation in lock(&self.inner.git_busy).iter() {
                 operation.cancellation.store(true, Ordering::SeqCst);
             }
         }

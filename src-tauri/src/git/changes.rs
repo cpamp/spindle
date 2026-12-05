@@ -1,7 +1,7 @@
 //! What changed in a work tree (Phase 8). Everything comes from Git and nothing is saved. Call
 //! these on `Git::at_toplevel`, so paths are repo-root-relative.
 use super::{ChangedFile, Git, GitError, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path};
@@ -24,19 +24,19 @@ const DIFF: [&str; 6] = [
     "-M",
 ];
 
-/// How much of a file's uncommitted work is staged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// Which of a file's two diffs: HEAD to the index, or the index to the work tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Staged {
-    All,
-    Some,
-    None,
+pub enum Side {
+    Staged,
+    Unstaged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileChange {
-    /// `A`, `M`, `D`, `R`, `T`; `U` for a conflict, `?` for untracked.
+    /// Staged: `A`, `M`, `D`, `R`, `C`, `T`. Unstaged: `M`, `D`, `T`, `A` and `R` (intent to
+    /// add), `U` for a conflict, `?` for untracked.
     pub status: String,
     pub path: String,
     pub original_path: Option<String>,
@@ -44,8 +44,6 @@ pub struct FileChange {
     pub added: Option<u64>,
     pub deleted: Option<u64>,
     pub binary: bool,
-    /// Absent when the file has nothing uncommitted.
-    pub staged: Option<Staged>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -58,12 +56,13 @@ pub struct WorkspaceChanges {
     pub upstream: Option<String>,
     pub ahead: Option<u64>,
     pub behind: Option<u64>,
-    /// At most `FILE_LIMIT`; `total_files` says how many there were.
-    pub files: Vec<FileChange>,
-    pub total_files: usize,
-    /// How many files have staged work, from all of `git status`, since `files` can be cut off.
-    pub staged_files: usize,
-    /// Any unresolved conflict, likewise.
+    /// HEAD to the index. At most `FILE_LIMIT`; `total_staged` says how many there were.
+    pub staged: Vec<FileChange>,
+    pub total_staged: usize,
+    /// The index to the work tree, untracked files and conflicts. Likewise limited.
+    pub unstaged: Vec<FileChange>,
+    pub total_unstaged: usize,
+    /// Any unresolved conflict, from all of `git status`.
     pub conflicts: bool,
 }
 
@@ -84,6 +83,10 @@ pub enum FileSides {
         current: String,
         /// Empty when a side is empty: all of the other side is the change.
         hunks: Vec<Hunk>,
+        /// `content_hash` of each side as read, so a write can tell it's still what was shown.
+        /// Absent when that side doesn't exist (an untracked file has no index side).
+        base_hash: Option<String>,
+        current_hash: Option<String>,
     },
     Unavailable {
         reason: String,
@@ -112,32 +115,22 @@ impl Git {
     pub fn changes(&self) -> Result<WorkspaceChanges> {
         let status = self.status(false)?;
         let base = self.head_or_empty_tree()?;
-        let mut files = merge_changes(
-            parse_name_status(&self.run(&[
-                "diff",
-                "--name-status",
-                "-z",
-                "--no-ext-diff",
-                "-M",
-                &base,
-            ])?)?,
-            parse_numstat(&self.run(&[
-                "diff",
-                "--numstat",
-                "-z",
-                "--no-ext-diff",
-                "-M",
-                &base,
-            ])?)?,
-            &status.files,
-        );
-        let total_files = files.len();
-        files.truncate(FILE_LIMIT);
-        let staged_files = status
-            .files
-            .iter()
-            .filter(|file| matches!(staged_state(&file.status), Staged::All | Staged::Some))
-            .count();
+        let staged_counts = parse_numstat(&self.run(&[
+            "diff",
+            "--cached",
+            "--numstat",
+            "-z",
+            "--no-ext-diff",
+            "-M",
+            &base,
+        ])?)?;
+        let unstaged_counts =
+            parse_numstat(&self.run(&["diff", "--numstat", "-z", "--no-ext-diff", "-M"])?)?;
+        let (mut staged, mut unstaged) =
+            split_changes(&status.files, &staged_counts, &unstaged_counts);
+        let (total_staged, total_unstaged) = (staged.len(), unstaged.len());
+        staged.truncate(FILE_LIMIT);
+        unstaged.truncate(FILE_LIMIT);
         let conflicts = status.files.iter().any(|file| is_conflict(&file.status));
         Ok(WorkspaceChanges {
             repo_root: self.root.to_str().ok_or(GitError::Parse("path"))?.into(),
@@ -146,19 +139,27 @@ impl Git {
             upstream: status.upstream,
             ahead: status.ahead,
             behind: status.behind,
-            files,
-            total_files,
-            staged_files,
+            staged,
+            total_staged,
+            unstaged,
+            total_unstaged,
             conflicts,
         })
     }
 
     /// `original_path` is needed for renames: given only the new path, Git reports an addition.
-    pub fn file_patch(&self, path: &str, original_path: Option<&str>) -> Result<FilePatch> {
+    pub fn file_patch(
+        &self,
+        path: &str,
+        original_path: Option<&str>,
+        side: Side,
+    ) -> Result<FilePatch> {
         let paths = self.checked_paths(path, original_path)?;
         let base = self.head_or_empty_tree()?;
         let mut args = DIFF.to_vec();
-        args.push(&base);
+        if side == Side::Staged {
+            args.extend(["--cached", &base]);
+        }
         let diff = capped(
             Self::command(&self.root, &with_paths(&args, &paths)),
             PATCH_LIMIT,
@@ -166,36 +167,46 @@ impl Git {
         if !diff.truncated && !diff.status.success() {
             return Err(diff.failure());
         }
-        if diff.stdout.is_empty() && self.is_untracked(path)? {
+        if diff.stdout.is_empty() && side == Side::Unstaged && self.is_untracked(path)? {
             return self.untracked_patch(path);
         }
         Ok(diff.into_patch())
     }
 
     /// Only what Git reports as changed is read, as with `file_patch`, so the frontend can't use
-    /// this to read ignored files or anything under `.git`, whatever path it sends.
-    pub fn file_sides(&self, path: &str, original_path: Option<&str>) -> Result<FileSides> {
+    /// this to read ignored files or anything under `.git`, whatever path it sends. Staged reads
+    /// HEAD and the index; unstaged reads the index and the disk.
+    pub fn file_sides(
+        &self,
+        path: &str,
+        original_path: Option<&str>,
+        side: Side,
+    ) -> Result<FileSides> {
         let paths = self.checked_paths(path, original_path)?;
         let base = self.head_or_empty_tree()?;
-        let listed = parse_raw(&self.run(&with_paths(
-            &[
-                "diff",
-                "--raw",
-                "-z",
-                "--no-abbrev",
-                "--no-ext-diff",
-                "-M",
-                &base,
-            ],
-            &paths,
-        ))?)?;
+        let mut raw = vec!["diff"];
+        if side == Side::Staged {
+            raw.push("--cached");
+        }
+        raw.extend(["--raw", "-z", "--no-abbrev", "--no-ext-diff", "-M"]);
+        if side == Side::Staged {
+            raw.push(&base);
+        }
+        let listed = parse_raw(&self.run(&with_paths(&raw, &paths))?)?;
         let (old_mode, new_mode, base_path) = match listed.into_iter().find(|f| f.path == path) {
+            Some(file) if file.status == "U" => {
+                return Ok(FileSides::unavailable(
+                    "Resolve this conflict in an agent or terminal.",
+                ));
+            }
             Some(file) => (
                 file.old_mode,
                 file.new_mode,
                 file.original_path.unwrap_or_else(|| path.into()),
             ),
-            None if self.is_untracked(path)? => (ABSENT.into(), REGULAR.into(), path.into()),
+            None if side == Side::Unstaged && self.is_untracked(path)? => {
+                (ABSENT.into(), REGULAR.into(), path.into())
+            }
             None => {
                 return Ok(FileSides::unavailable(
                     "Git has no changes to show for this file.",
@@ -216,10 +227,15 @@ impl Git {
         let base_bytes = if old_mode == ABSENT {
             Some(Vec::new())
         } else {
-            self.base_side(&base, &base_path)?
+            match side {
+                Side::Staged => self.blob_side(&base, &base_path)?,
+                Side::Unstaged => self.index_side(path)?,
+            }
         };
         let current_bytes = if new_mode == ABSENT {
             Some(Vec::new())
+        } else if side == Side::Staged {
+            self.index_side(path)?
         } else {
             match self.disk_side(path)? {
                 DiskSide::Read(bytes) => bytes,
@@ -231,6 +247,8 @@ impl Git {
         let (Some(base_bytes), Some(current_bytes)) = (base_bytes, current_bytes) else {
             return Ok(FileSides::unavailable("This file is over 1 MiB."));
         };
+        let base_hash = (old_mode != ABSENT).then(|| content_hash(&base_bytes));
+        let current_hash = (new_mode != ABSENT).then(|| content_hash(&current_bytes));
         let (base_text, current_text) = match (side_text(base_bytes), side_text(current_bytes)) {
             (Ok(base_text), Ok(current_text)) => (base_text, current_text),
             (Err(reason), _) | (_, Err(reason)) => return Ok(FileSides::unavailable(reason)),
@@ -257,7 +275,11 @@ impl Git {
             } else {
                 &[path, &base_path]
             };
-            let Some(hunks) = self.hunks(&base, compared)? else {
+            let against: &[&str] = match side {
+                Side::Staged => &["--cached", &base],
+                Side::Unstaged => &[],
+            };
+            let Some(hunks) = self.hunks(against, compared)? else {
                 return Ok(FileSides::unavailable(
                     "Too much changed for the highlighted view.",
                 ));
@@ -273,15 +295,18 @@ impl Git {
             base: base_text,
             current: current_text,
             hunks,
+            base_hash,
+            current_hash,
         })
     }
 
     /// `None` when there are too many to show. The highlighted view takes its changes from these,
     /// so that it agrees with Git and never has to work them out on the UI thread (D48). A
     /// `textconv` or `diff.interHunkContext` would give lines that aren't in the file.
-    fn hunks(&self, base: &str, paths: &[&str]) -> Result<Option<Vec<Hunk>>> {
+    fn hunks(&self, against: &[&str], paths: &[&str]) -> Result<Option<Vec<Hunk>>> {
         let mut args = DIFF.to_vec();
-        args.extend(["--no-textconv", "-U0", "--inter-hunk-context=0", base]);
+        args.extend(["--no-textconv", "-U0", "--inter-hunk-context=0"]);
+        args.extend_from_slice(against);
         let diff = capped(
             Self::command(&self.root, &with_paths(&args, paths)),
             HUNK_OUTPUT_LIMIT,
@@ -311,7 +336,7 @@ impl Git {
     }
 
     /// The filter set on any of `paths`, such as LFS. `-filter` and no attribute both mean none.
-    fn filter_on(&self, paths: &[&str]) -> Result<Option<String>> {
+    pub(super) fn filter_on(&self, paths: &[&str]) -> Result<Option<String>> {
         let output = self.run(&with_paths(&["check-attr", "-z", "filter"], paths))?;
         let text = String::from_utf8_lossy(&output);
         let fields: Vec<&str> = text.split('\0').collect();
@@ -324,8 +349,14 @@ impl Git {
             .map(String::from))
     }
 
+    /// The index's copy, read like `blob_side`.
+    pub(super) fn index_side(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        self.blob_side("", path)
+    }
+
     /// `None` when it's over the limit. Filtered like a checkout, so `autocrlf` matches the disk.
-    fn base_side(&self, base: &str, path: &str) -> Result<Option<Vec<u8>>> {
+    /// An empty `base` reads the index.
+    fn blob_side(&self, base: &str, path: &str) -> Result<Option<Vec<u8>>> {
         let spec = format!("{base}:{path}");
         let blob = capped(
             Self::command(&self.root, &["cat-file", "--filters", &spec]),
@@ -358,7 +389,7 @@ impl Git {
         Ok(DiskSide::Read((bytes.len() <= SIDE_LIMIT).then_some(bytes)))
     }
 
-    fn head_or_empty_tree(&self) -> Result<String> {
+    pub(super) fn head_or_empty_tree(&self) -> Result<String> {
         let head = Self::output(
             &self.root,
             &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
@@ -371,7 +402,7 @@ impl Git {
         Ok(String::from_utf8_lossy(&bytes).trim().into())
     }
 
-    fn is_untracked(&self, path: &str) -> Result<bool> {
+    pub(super) fn is_untracked(&self, path: &str) -> Result<bool> {
         let listed = self.run(&with_paths(
             &["ls-files", "-z", "--others", "--exclude-standard"],
             &[path],
@@ -514,13 +545,6 @@ fn capped(mut command: Command, limit: usize) -> std::io::Result<Capped> {
     })
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct NameStatus {
-    status: String,
-    path: String,
-    original_path: Option<String>,
-}
-
 /// The path, and the original path of a rename or copy, that follow a change's status letter.
 fn change_paths<'a>(
     letter: &str,
@@ -541,33 +565,18 @@ fn change_paths<'a>(
     }
 }
 
-fn parse_name_status(bytes: &[u8]) -> Result<Vec<NameStatus>> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| GitError::Parse("name-status (non-UTF-8 path)"))?;
-    let mut records = text.split('\0');
-    let mut result = Vec::new();
-    while let Some(code) = records.next().filter(|code| !code.is_empty()) {
-        let letter = &code[..code.chars().next().map_or(0, char::len_utf8)];
-        let (path, original_path) = change_paths(letter, &mut records, "name-status")?;
-        result.push(NameStatus {
-            status: letter.into(),
-            path: path.into(),
-            original_path,
-        });
-    }
-    Ok(result)
-}
-
-const ABSENT: &str = "000000";
+pub(super) const ABSENT: &str = "000000";
 const REGULAR: &str = "100644";
 
 /// Not a symlink (`120000`) or a submodule (`160000`).
-fn is_file_mode(mode: &str) -> bool {
+pub(super) fn is_file_mode(mode: &str) -> bool {
     matches!(mode, ABSENT | REGULAR | "100755")
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct RawChange {
+    /// The status letter, without a rename's score.
+    status: String,
     old_mode: String,
     new_mode: String,
     path: String,
@@ -591,6 +600,7 @@ fn parse_raw(bytes: &[u8]) -> Result<Vec<RawChange>> {
         let letter = code.get(..1).ok_or(GitError::Parse("raw"))?;
         let (path, original_path) = change_paths(letter, &mut records, "raw")?;
         result.push(RawChange {
+            status: letter.into(),
             old_mode: old_mode.into(),
             new_mode: new_mode.into(),
             path: path.into(),
@@ -689,70 +699,74 @@ fn parse_numstat(bytes: &[u8]) -> Result<HashMap<String, Option<(u64, u64)>>> {
     Ok(result)
 }
 
-/// One sorted entry per path. `status` holds `git status` records: they supply the staged state
-/// and the untracked files, which `git diff` doesn't list.
-fn merge_changes(
-    listed: Vec<NameStatus>,
-    counts: HashMap<String, Option<(u64, u64)>>,
+/// A file's staged and unstaged entries, from `git status` records, which give each side's status
+/// letter, renames in the index, untracked files and conflicts. Counts come from each side's
+/// `--numstat`. Each list is sorted by path.
+fn split_changes(
     status: &[ChangedFile],
-) -> Vec<FileChange> {
-    let by_path: HashMap<&str, &str> = status
-        .iter()
-        .map(|file| (file.path.as_str(), file.status.as_str()))
-        .collect();
-    let mut files: Vec<FileChange> = listed
-        .into_iter()
-        .map(|file| {
-            let state = by_path.get(file.path.as_str()).copied();
-            let counted = counts.get(&file.path).copied();
-            FileChange {
-                status: match state {
-                    Some(xy) if is_conflict(xy) => "U".into(),
-                    _ => file.status,
-                },
-                added: counted.flatten().map(|(added, _)| added),
-                deleted: counted.flatten().map(|(_, deleted)| deleted),
-                binary: matches!(counted, Some(None)),
-                staged: state.map(staged_state),
-                path: file.path,
-                original_path: file.original_path,
-            }
-        })
-        .collect();
-    // `git rm --cached` leaves a path both deleted and untracked; the diff's entry stands.
-    let untracked: Vec<FileChange> = status
-        .iter()
-        .filter(|file| file.status == "?")
-        .filter(|file| !files.iter().any(|listed| listed.path == file.path))
-        .map(|file| FileChange {
-            status: "?".into(),
+    staged_counts: &HashMap<String, Option<(u64, u64)>>,
+    unstaged_counts: &HashMap<String, Option<(u64, u64)>>,
+) -> (Vec<FileChange>, Vec<FileChange>) {
+    let entry = |letter: char, file: &ChangedFile, counts: &HashMap<String, Option<(u64, u64)>>| {
+        let counted = counts.get(&file.path).copied();
+        FileChange {
+            status: letter.to_string(),
             path: file.path.clone(),
-            original_path: None,
-            added: None,
-            deleted: None,
-            binary: false,
-            staged: Some(Staged::None),
-        })
-        .collect();
-    files.extend(untracked);
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    files
+            original_path: file
+                .original_path
+                .clone()
+                .filter(|_| matches!(letter, 'R' | 'C')),
+            added: counted.flatten().map(|(added, _)| added),
+            deleted: counted.flatten().map(|(_, deleted)| deleted),
+            binary: matches!(counted, Some(None)),
+        }
+    };
+    let (mut staged, mut unstaged) = (Vec::new(), Vec::new());
+    for file in status {
+        if file.status == "?" {
+            unstaged.push(FileChange {
+                status: "?".into(),
+                path: file.path.clone(),
+                original_path: None,
+                added: None,
+                deleted: None,
+                binary: false,
+            });
+            continue;
+        }
+        if is_conflict(&file.status) {
+            unstaged.push(entry('U', file, unstaged_counts));
+            continue;
+        }
+        let mut sides = file.status.chars();
+        let (Some(index), Some(tree)) = (sides.next(), sides.next()) else {
+            continue;
+        };
+        if index != '.' {
+            staged.push(entry(index, file, staged_counts));
+        }
+        if tree != '.' {
+            unstaged.push(entry(tree, file, unstaged_counts));
+        }
+    }
+    staged.sort_by(|a, b| a.path.cmp(&b.path));
+    unstaged.sort_by(|a, b| a.path.cmp(&b.path));
+    (staged, unstaged)
 }
 
-fn is_conflict(xy: &str) -> bool {
+/// FNV-1a, 64 bits, as hex. It only tells whether a file changed since it was read; it isn't a
+/// defence against anyone choosing contents.
+pub fn content_hash(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+pub(super) fn is_conflict(xy: &str) -> bool {
     xy.contains('U') || xy == "AA" || xy == "DD"
-}
-
-fn staged_state(xy: &str) -> Staged {
-    if is_conflict(xy) {
-        return Staged::None;
-    }
-    let mut sides = xy.chars().map(|side| side != '.');
-    match (sides.next(), sides.next()) {
-        (Some(true), Some(true)) => Staged::Some,
-        (Some(true), Some(false)) => Staged::All,
-        _ => Staged::None,
-    }
 }
 
 #[cfg(test)]
@@ -762,27 +776,6 @@ mod tests {
 
     fn fixture(text: &str) -> Vec<u8> {
         text.replace("\\0\n", "\0").into_bytes()
-    }
-
-    #[test]
-    fn captured_git_243_name_status_fixture() {
-        let parsed = parse_name_status(&fixture(include_str!("fixtures/name-status.txt"))).unwrap();
-        assert_eq!(parsed.len(), 9);
-        assert!(parsed.iter().any(|f| f.path == ":(top)x.txt"));
-        assert!(parsed.iter().any(|f| f.path == "a*b.txt"));
-        assert!(parsed.iter().any(|f| f.path == "new\nline.txt"));
-        assert!(parsed.iter().any(|f| f.path == "tab\there.txt"));
-        assert!(parsed.iter().any(|f| f.path == "ünï.txt"));
-        assert!(parsed.contains(&NameStatus {
-            status: "R".into(),
-            path: "new name.txt".into(),
-            original_path: Some("old.txt".into()),
-        }));
-        assert!(parsed.contains(&NameStatus {
-            status: "D".into(),
-            path: "with space.txt".into(),
-            original_path: None,
-        }));
     }
 
     #[test]
@@ -872,9 +865,6 @@ mod tests {
 
     #[test]
     fn invalid_lists_are_errors() {
-        assert!(parse_name_status(b"M\0").is_err());
-        assert!(parse_name_status(b"R100\0old\0").is_err());
-        assert!(parse_name_status(b"M\0\xff\0").is_err());
         assert!(parse_numstat(b"1\t1\0").is_err());
         assert!(parse_numstat(b"x\t1\tpath\0").is_err());
         assert!(parse_numstat(b"0\t0\t\0old\0").is_err());
@@ -887,52 +877,60 @@ mod tests {
     }
 
     #[test]
-    fn merges_counts_staged_state_and_untracked_files() {
-        let listed = parse_name_status(
-            b"M\0both\0M\0committed\0M\0conflict\0D\0rm-cached\0R100\0old\0new\0M\0staged\0M\0unstaged\0M\0bin\0",
-        )
-        .unwrap();
-        let counts = parse_numstat(
-            b"1\t2\tboth\x003\t4\tcommitted\x005\t0\tconflict\x000\t1\trm-cached\x000\t0\t\0old\0new\x001\t1\tstaged\x001\t1\tunstaged\0-\t-\tbin\0",
-        )
-        .unwrap();
+    fn splits_staged_and_unstaged_work_with_their_own_counts() {
         let status = parse_status(
-            b"1 MM N... 100644 100644 100644 a b both\0u UU N... 100644 100644 100644 100644 a b c conflict\x001 D. N... 100644 000000 000000 a b rm-cached\x002 R. N... 100644 100644 100644 a b R100 new\0old\x001 M. N... 100644 100644 100644 a b staged\x001 .M N... 100644 100644 100644 a b unstaged\0? rm-cached\0? a-new-file\0",
+            b"1 MM N... 100644 100644 100644 a b both\0u UU N... 100644 100644 100644 100644 a b c conflict\x001 D. N... 100644 000000 000000 a b rm-cached\x002 RM N... 100644 100644 100644 a b R100 new\0old\x001 M. N... 100644 100644 100644 a b staged\x001 .M N... 100644 100644 100644 a b unstaged\x001 .M N... 100644 100644 100644 a b bin\0? rm-cached\0? a-new-file\0",
         )
         .unwrap();
-        let files = merge_changes(listed, counts, &status.files);
-        let file = |path: &str| files.iter().find(|f| f.path == path).unwrap();
-        let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
+        let staged_counts =
+            parse_numstat(b"1\t2\tboth\x000\t1\trm-cached\x000\t0\t\0old\0new\x001\t1\tstaged\0")
+                .unwrap();
+        let unstaged_counts = parse_numstat(
+            b"3\t4\tboth\x002\t0\tnew\x005\t0\tconflict\x001\t1\tunstaged\0-\t-\tbin\0",
+        )
+        .unwrap();
+        let (staged, unstaged) = split_changes(&status.files, &staged_counts, &unstaged_counts);
+        let paths = |files: &[FileChange]| files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        let find = |files: &[FileChange], path: &str| {
+            files.iter().find(|f| f.path == path).unwrap().clone()
+        };
+        assert_eq!(paths(&staged), ["both", "new", "rm-cached", "staged"]);
         assert_eq!(
-            paths,
+            paths(&unstaged),
             [
                 "a-new-file",
                 "bin",
                 "both",
-                "committed",
                 "conflict",
                 "new",
                 "rm-cached",
-                "staged",
                 "unstaged"
             ]
         );
-        assert_eq!(file("both").staged, Some(Staged::Some));
-        assert_eq!(
-            (file("both").added, file("both").deleted),
-            (Some(1), Some(2))
-        );
-        assert_eq!(file("committed").staged, None);
-        assert_eq!(file("conflict").status, "U");
-        assert_eq!(file("conflict").staged, Some(Staged::None));
-        assert_eq!(file("new").original_path.as_deref(), Some("old"));
-        assert_eq!(file("new").staged, Some(Staged::All));
-        assert_eq!(file("rm-cached").status, "D");
-        assert_eq!(file("staged").staged, Some(Staged::All));
-        assert_eq!(file("unstaged").staged, Some(Staged::None));
-        assert!(file("bin").binary && file("bin").added.is_none());
-        assert_eq!(file("a-new-file").status, "?");
-        assert!(!file("a-new-file").binary && file("a-new-file").added.is_none());
+        let both = (find(&staged, "both"), find(&unstaged, "both"));
+        assert_eq!((both.0.added, both.0.deleted), (Some(1), Some(2)));
+        assert_eq!((both.1.added, both.1.deleted), (Some(3), Some(4)));
+        let renamed = find(&staged, "new");
+        assert_eq!(renamed.status, "R");
+        assert_eq!(renamed.original_path.as_deref(), Some("old"));
+        // The rename is the index's; on disk the new name was only modified.
+        let edited = find(&unstaged, "new");
+        assert_eq!((edited.status.as_str(), edited.original_path), ("M", None));
+        assert_eq!(find(&unstaged, "conflict").status, "U");
+        assert!(!staged.iter().any(|f| f.path == "conflict"));
+        assert_eq!(find(&staged, "rm-cached").status, "D");
+        assert_eq!(find(&unstaged, "rm-cached").status, "?");
+        assert!(find(&unstaged, "bin").binary && find(&unstaged, "bin").added.is_none());
+        let untracked = find(&unstaged, "a-new-file");
+        assert_eq!(untracked.status, "?");
+        assert!(!untracked.binary && untracked.added.is_none());
+    }
+
+    #[test]
+    fn content_hash_is_fnv_1a_64() {
+        assert_eq!(content_hash(b""), "cbf29ce484222325");
+        assert_eq!(content_hash(b"a"), "af63dc4c8601ec8c");
+        assert_eq!(content_hash(b"foobar"), "85944171f73967e8");
     }
 
     #[cfg(unix)]

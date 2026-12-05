@@ -6,7 +6,7 @@ use spindle_lib::agents::worktrees::{GuardedAction, NewWorktree};
 use spindle_lib::agents::{SessionEvents, SessionManager, providers::ProviderRegistry};
 use spindle_lib::domain::{ProviderId, SessionInfo, SessionStatus, Workspace, WorkspaceKind};
 use spindle_lib::git::Git;
-use spindle_lib::git::changes::{Staged, WorkspaceChanges};
+use spindle_lib::git::changes::WorkspaceChanges;
 use spindle_lib::storage::Store;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -101,13 +101,17 @@ impl Env {
             .unwrap()
     }
 
+    /// Which lists the file is on, in the words of the old checkbox.
     fn staged(&self, path: &str) -> Option<Staged> {
-        self.changes()
-            .files
-            .iter()
-            .find(|f| f.path == path)
-            .unwrap_or_else(|| panic!("{path} isn't listed"))
-            .staged
+        let changes = self.changes();
+        let on =
+            |files: &[spindle_lib::git::changes::FileChange]| files.iter().any(|f| f.path == path);
+        match (on(&changes.staged), on(&changes.unstaged)) {
+            (true, true) => Some(Staged::Some),
+            (true, false) => Some(Staged::All),
+            (false, true) => Some(Staged::None),
+            (false, false) => panic!("{path} isn't listed"),
+        }
     }
 
     fn stage(&self, paths: &[&str]) {
@@ -247,6 +251,13 @@ impl Drop for Env {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Staged {
+    All,
+    Some,
+    None,
+}
+
 fn run(path: &Path, args: &[&str]) -> String {
     String::from_utf8(Git::run_at(path, args).unwrap()).unwrap()
 }
@@ -258,7 +269,7 @@ fn stage_and_unstage_follow_the_checkbox_states() {
     assert_eq!(env.staged("file.txt"), Some(Staged::None));
     env.stage(&["file.txt"]);
     assert_eq!(env.staged("file.txt"), Some(Staged::All));
-    assert_eq!(env.changes().staged_files, 1);
+    assert_eq!(env.changes().total_staged, 1);
     env.write("file.txt", "three\n");
     assert_eq!(env.staged("file.txt"), Some(Staged::Some));
     env.stage(&["file.txt"]);
@@ -266,7 +277,7 @@ fn stage_and_unstage_follow_the_checkbox_states() {
     env.unstage(&["file.txt"]);
     assert_eq!(env.staged("file.txt"), Some(Staged::None));
     assert_eq!(env.read("file.txt"), "three\n");
-    assert_eq!(env.changes().staged_files, 0);
+    assert_eq!(env.changes().total_staged, 0);
 }
 
 #[test]
@@ -303,7 +314,7 @@ fn rename_paths_stage_and_unstage_in_every_state() {
     // The same again from a plain `mv`, where the old name is still in the index.
     env.stage(&["new name.txt", "old name.txt"]);
     assert_eq!(env.staged("new name.txt"), Some(Staged::All));
-    let renamed = env.changes().files[0].clone();
+    let renamed = env.changes().staged[0].clone();
     assert_eq!(renamed.status, "R");
     assert_eq!(renamed.original_path.as_deref(), Some("old name.txt"));
 }
@@ -390,7 +401,8 @@ fn commit_stores_the_message_literally_and_reports_a_summary() {
     assert!(summary.contains("-starts with a dash"), "{summary}");
     let stored = env.git(&["log", "-1", "--format=%B"]);
     assert_eq!(stored.trim_end(), message);
-    assert!(env.changes().files.is_empty());
+    let changes = env.changes();
+    assert!(changes.staged.is_empty() && changes.unstaged.is_empty());
 }
 
 #[test]
@@ -453,7 +465,7 @@ fn conflicts_are_reported() {
     assert!(!env.changes().conflicts);
     assert!(Git::run_at(&env.root, &["merge", "side"]).is_err());
     assert!(env.changes().conflicts);
-    assert_eq!(env.changes().files[0].status, "U");
+    assert_eq!(env.changes().unstaged[0].status, "U");
     let error = env.commit_error("during a conflict");
     assert!(error.contains("unmerged"), "{error}");
 }
@@ -656,8 +668,6 @@ fn a_second_action_is_refused_while_a_slow_hook_runs_then_allowed() {
         let m = &env.manager;
         let w = &env.workspace;
         refused(m.commit(w, "second".into()).map(drop).map_err(text));
-        refused(m.stage_paths(w, vec!["other.txt".into()]).map_err(text));
-        refused(m.unstage_paths(w, vec!["file.txt".into()]).map_err(text));
         refused(m.switch_branch(w, "side", true).map(drop).map_err(text));
         refused(m.create_branch(w, "new").map_err(text));
         // Another workspace in the same work tree shares the guard.
@@ -671,13 +681,31 @@ fn a_second_action_is_refused_while_a_slow_hook_runs_then_allowed() {
 }
 
 #[test]
+fn staging_waits_for_a_commit_instead_of_failing_and_is_never_listed() {
+    let env = Env::new();
+    env.write("other.txt", "x\n");
+    let mut waited = Duration::ZERO;
+    let commit = env.with_slow_commit(|| {
+        let started = Instant::now();
+        env.stage(&["other.txt"]);
+        waited = started.elapsed();
+        assert!(env.manager.git_operations().is_empty());
+    });
+    assert!(commit.unwrap().contains("slow"));
+    assert!(waited > Duration::from_secs(1), "waited {waited:?}");
+    // After the commit, so `other.txt` is staged and not committed.
+    assert_eq!(env.staged("other.txt"), Some(Staged::All));
+    assert!(!env.git(&["show", "--stat", "HEAD"]).contains("other.txt"));
+}
+
+#[test]
 fn agent_starts_and_reads_continue_while_a_slow_hook_runs() {
     let env = Env::new();
     let mut session = None;
     let commit = env.with_slow_commit(|| {
         let started = Instant::now();
         session = Some(env.start_agent(&env.workspace));
-        assert!(env.changes().staged_files >= 1);
+        assert!(env.changes().total_staged >= 1);
         env.manager.workspace_git(&env.workspace).unwrap();
         env.manager.workspace_branches(&env.workspace).unwrap();
         env.manager.repo_git(&env.project).unwrap();
@@ -1086,6 +1114,27 @@ fn cancel_lists_the_action_kills_hook_children_and_stale_cancel_is_harmless() {
 }
 
 #[test]
+fn staging_runs_beside_a_push() {
+    let env = Env::new();
+    remote(&env, "origin");
+    env.hook("pre-push", "touch hook-started\nsleep 3");
+    env.write("file.txt", "during push\n");
+    std::thread::scope(|scope| {
+        let push = scope.spawn(|| env.manager.push(&env.workspace));
+        wait_for(&env.root.join("hook-started"));
+        let started = Instant::now();
+        env.stage(&["file.txt"]);
+        env.unstage(&["file.txt"]);
+        env.manager.stage_all(&env.workspace).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // Only the push is listed: staging is quick and never shown as an operation.
+        assert_eq!(env.manager.git_operations().len(), 1);
+        push.join().unwrap().unwrap();
+    });
+    assert_eq!(env.staged("file.txt"), Some(Staged::All));
+}
+
+#[test]
 fn shutdown_cancels_git_even_without_a_session_and_refuses_new_actions() {
     let env = Env::new();
     env.write("file.txt", "changed\n");
@@ -1237,4 +1286,189 @@ fn configured_ssh_command_is_preserved_and_can_be_cancelled() {
     });
     std::thread::sleep(Duration::from_secs(3));
     assert!(!env.root.join("survived").exists());
+}
+
+#[test]
+fn stage_all_and_unstage_all_cover_every_kind_of_change() {
+    let env = Env::new();
+    env.write("file.txt", "edited\n");
+    env.write("dir with space/new.txt", "new\n");
+    std::fs::remove_file(env.root.join("old name.txt")).unwrap();
+    env.manager.stage_all(&env.workspace).unwrap();
+    let changes = env.changes();
+    assert!(changes.unstaged.is_empty(), "{changes:?}");
+    assert_eq!(changes.total_staged, 3);
+    env.manager.unstage_all(&env.workspace).unwrap();
+    let changes = env.changes();
+    assert!(changes.staged.is_empty(), "{changes:?}");
+    assert_eq!(env.read("file.txt"), "edited\n");
+    // Nothing to do is not an error.
+    env.manager.unstage_all(&env.workspace).unwrap();
+}
+
+#[test]
+fn unstage_all_works_with_no_commits() {
+    let env = Env::uncommitted();
+    env.write("first.txt", "one\n");
+    env.manager.stage_all(&env.workspace).unwrap();
+    assert_eq!(env.staged("first.txt"), Some(Staged::All));
+    env.manager.unstage_all(&env.workspace).unwrap();
+    assert_eq!(env.staged("first.txt"), Some(Staged::None));
+}
+
+#[test]
+fn stage_all_and_unstage_all_leave_conflicts_and_the_merge_alone() {
+    let env = Env::new();
+    env.side_branch("side", "file.txt", "side\n");
+    env.write("file.txt", "main\n");
+    env.git(&["add", "."]);
+    env.git(&["commit", "-m", "main"]);
+    assert!(Git::run_at(&env.root, &["merge", "side"]).is_err());
+    env.write("unrelated.txt", "x\n");
+    env.manager.stage_all(&env.workspace).unwrap();
+    assert_eq!(env.staged("unrelated.txt"), Some(Staged::All));
+    assert_eq!(env.changes().unstaged[0].status, "U");
+    env.manager.unstage_all(&env.workspace).unwrap();
+    assert_eq!(env.staged("unrelated.txt"), Some(Staged::None));
+    assert_eq!(
+        env.changes()
+            .unstaged
+            .iter()
+            .find(|f| f.path == "file.txt")
+            .unwrap()
+            .status,
+        "U"
+    );
+    // A bare `git reset` would have ended the merge.
+    assert!(env.root.join(".git/MERGE_HEAD").exists());
+}
+
+#[test]
+fn set_index_text_stages_exactly_the_text_and_checks_what_it_replaces() {
+    use spindle_lib::git::changes::content_hash;
+    let env = Env::new();
+    env.write("file.txt", "one\ntwo\nthree\n");
+    let index = content_hash(env.git(&["show", ":file.txt"]).as_bytes());
+    let staged = env
+        .manager
+        .set_index_text(&env.workspace, "file.txt", "one\ntwo\n", Some(&index))
+        .unwrap();
+    assert_eq!(env.git(&["show", ":file.txt"]), "one\ntwo\n");
+    assert_eq!(staged, content_hash(b"one\ntwo\n"));
+    assert_eq!(env.read("file.txt"), "one\ntwo\nthree\n");
+    assert_eq!(env.staged("file.txt"), Some(Staged::Some));
+    // The same expectation again is stale now: nothing is written.
+    let error = env
+        .manager
+        .set_index_text(&env.workspace, "file.txt", "other\n", Some(&index))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("changed since"), "{error}");
+    assert_eq!(env.git(&["show", ":file.txt"]), "one\ntwo\n");
+    // A following change chains on the returned hash.
+    env.manager
+        .set_index_text(&env.workspace, "file.txt", "one\n", Some(&staged))
+        .unwrap();
+    assert_eq!(env.git(&["show", ":file.txt"]), "one\n");
+
+    // An untracked file: the index had no copy, so the expectation is `None`.
+    env.write("new.txt", "a\nb\n");
+    assert!(
+        env.manager
+            .set_index_text(&env.workspace, "new.txt", "a\n", Some(&index))
+            .is_err()
+    );
+    env.manager
+        .set_index_text(&env.workspace, "new.txt", "a\n", None)
+        .unwrap();
+    assert_eq!(env.git(&["show", ":new.txt"]), "a\n");
+    assert!(env.manager.git_operations().is_empty());
+}
+
+#[test]
+fn set_index_text_stores_what_git_add_would_with_autocrlf() {
+    let env = Env::new();
+    env.git(&["config", "core.autocrlf", "true"]);
+    env.write("file.txt", "one\r\ntwo\r\n");
+    let index = spindle_lib::git::changes::content_hash(
+        &Git::run_at(&env.root, &["cat-file", "--filters", ":file.txt"]).unwrap(),
+    );
+    env.manager
+        .set_index_text(&env.workspace, "file.txt", "one\r\ntwo\r\n", Some(&index))
+        .unwrap();
+    // The blob has LF, as `git add` would store it.
+    assert_eq!(env.git(&["cat-file", "-p", ":file.txt"]), "one\ntwo\n");
+}
+
+#[test]
+fn set_index_text_refuses_paths_outside_and_conflicts() {
+    let env = Env::new();
+    for path in ["../outside.txt", ".git/../../x", ""] {
+        assert!(
+            env.manager
+                .set_index_text(&env.workspace, path, "x", None)
+                .is_err(),
+            "{path}"
+        );
+    }
+    env.side_branch("side", "file.txt", "side\n");
+    env.write("file.txt", "main\n");
+    env.git(&["add", "."]);
+    env.git(&["commit", "-m", "main"]);
+    assert!(Git::run_at(&env.root, &["merge", "side"]).is_err());
+    let error = env
+        .manager
+        .set_index_text(&env.workspace, "file.txt", "x\n", None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("conflict"), "{error}");
+}
+
+#[test]
+fn write_file_saves_only_changed_files_and_checks_the_disk_copy() {
+    use spindle_lib::git::changes::content_hash;
+    let env = Env::new();
+    env.write("file.txt", "edited\r\n");
+    let loaded = content_hash(b"edited\r\n");
+    let saved = env
+        .manager
+        .write_file(&env.workspace, "file.txt", "saved\r\n", Some(&loaded))
+        .unwrap();
+    assert_eq!(env.read("file.txt"), "saved\r\n");
+    assert_eq!(saved, content_hash(b"saved\r\n"));
+    // Something else wrote it since: refused unless told to overwrite.
+    env.write("file.txt", "agent\n");
+    let error = env
+        .manager
+        .write_file(&env.workspace, "file.txt", "mine\n", Some(&saved))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("changed on disk"), "{error}");
+    assert_eq!(env.read("file.txt"), "agent\n");
+    env.manager
+        .write_file(&env.workspace, "file.txt", "mine\n", None)
+        .unwrap();
+    assert_eq!(env.read("file.txt"), "mine\n");
+    // Untracked files count as changed.
+    env.write("new.txt", "a\n");
+    env.manager
+        .write_file(&env.workspace, "new.txt", "b\n", None)
+        .unwrap();
+    // Unchanged, ignored and outside files are refused.
+    env.write(".gitignore", "ignored.txt\n");
+    env.write("ignored.txt", "secret\n");
+    for path in [
+        "old name.txt",
+        "ignored.txt",
+        ".git/config",
+        "../outside.txt",
+    ] {
+        assert!(
+            env.manager
+                .write_file(&env.workspace, path, "x", None)
+                .is_err(),
+            "{path}"
+        );
+    }
+    assert_eq!(env.read("ignored.txt"), "secret\n");
 }
